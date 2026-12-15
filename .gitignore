@@ -1,0 +1,23 @@
+# Local editor settings
+.vs/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Generated output
+[Bb]in/
+[Oo]bj/
+node_modules/
+dist/
+coverage/
+TestResults/
+.playwright-mcp/
+playwright-report/
+test-results/
