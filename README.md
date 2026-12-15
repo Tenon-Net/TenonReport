@@ -1,5 +1,7 @@
 # TenonReport
 
+<img src="assets/brand/icon-128.png" width="96" height="96" alt="TenonReport 图标">
+
 **设计一次模板，换一批数据，预览、打印并导出报表。**
 
 TenonReport 计划提供一个可以嵌入业务应用的 Web 报表设计器和生成引擎。模板作者在浏览器中编排版面，业务系统提供已授权的数据，使用者在打印或导出前核对同一份分页结果。
