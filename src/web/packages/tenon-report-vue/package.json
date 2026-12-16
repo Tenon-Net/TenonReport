@@ -1,0 +1,65 @@
+{
+  "name": "@tenon-report/vue",
+  "version": "0.1.0",
+  "description": "TenonReport Vue 3 报表设计器与预览查看器组件包",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Tenon-Net/TenonReport",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tenon-Net/TenonReport.git",
+    "directory": "src/web/packages/tenon-report-vue"
+  },
+  "bugs": {
+    "url": "https://github.com/Tenon-Net/TenonReport/issues"
+  },
+  "keywords": [
+    "tenon-report",
+    "vue3",
+    "report-designer",
+    "pdf-viewer",
+    "naive-ui"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "dist/**/*.css",
+    "src/**/*.vue"
+  ],
+  "main": "./dist/tenon-report-vue.es.js",
+  "module": "./dist/tenon-report-vue.es.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/tenon-report-vue.es.js"
+    },
+    "./style.css": "./dist/vue.css",
+    "./vue.css": "./dist/vue.css"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build && vue-tsc -p tsconfig.build.json"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0",
+    "naive-ui": "^2.40.0",
+    "@vicons/ionicons5": "^0.13.0"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vicons/ionicons5": "^0.13.0",
+    "naive-ui": "^2.41.0",
+    "typescript": "~5.9.0",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
+    "vue": "^3.5.47",
+    "vue-tsc": "^3.4.1"
+  }
+}

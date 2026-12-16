@@ -1,0 +1,286 @@
+import { cloneDeep } from './history';
+import type {
+  CheckGroupBlock,
+  DataCatalog,
+  FieldDescriptor,
+  FieldGridBlock,
+  GroupBlock,
+  ImageBlock,
+  ParagraphBlock,
+  ReportBlock,
+  ReportTemplate,
+  SignatureGridBlock,
+  TableBlock,
+  TableColumn,
+  TitleBlock,
+} from './types';
+
+let counter = 0;
+
+/** 生成稳定且在同一模板内唯一的标识（blockId / columnId / itemId / slotId）。 */
+export function newId(prefix: string): string {
+  counter += 1;
+  const random = Math.random().toString(36).slice(2, 7);
+  return `${prefix}-${random}${counter.toString(36)}`;
+}
+
+export function createBlankA4Template(templateKey: string, name: string, fontKey = 'default-cjk'): ReportTemplate {
+  return {
+    schemaVersion: '1.0',
+    templateKey,
+    name,
+    page: {
+      widthMm: 210,
+      heightMm: 297,
+      orientation: 'portrait',
+      marginTopMm: 14,
+      marginRightMm: 14,
+      marginBottomMm: 16,
+      marginLeftMm: 14,
+      fontKey,
+    },
+    blocks: [],
+  };
+}
+
+export function createTitleBlock(text = '报表标题'): TitleBlock {
+  return {
+    kind: 'title',
+    blockId: newId('blk-title'),
+    label: '标题',
+    textTemplate: text,
+    fontSizePt: 16,
+    bold: true,
+    align: 'center',
+    keepWithNext: true,
+  };
+}
+
+export function createParagraphBlock(text = '在此输入段落，可用 {{字段标识}} 插入字段值。'): ParagraphBlock {
+  return {
+    kind: 'paragraph',
+    blockId: newId('blk-para'),
+    label: '段落',
+    textTemplate: text,
+    fontSizePt: 10,
+    lineHeightMultiplier: 1.4,
+    keepWithNext: false,
+  };
+}
+
+export function createFieldGridBlock(): FieldGridBlock {
+  return {
+    kind: 'fieldGrid',
+    blockId: newId('blk-fields'),
+    label: '主表字段',
+    columns: 2,
+    items: [],
+  };
+}
+
+export function createSignatureGridBlock(): SignatureGridBlock {
+  return {
+    kind: 'signatureGrid',
+    blockId: newId('blk-sign'),
+    label: '签字区',
+    columns: 3,
+    keepTogether: 'required',
+    slots: [
+      { slotId: newId('sig'), roleTitle: '经办', minHeightMm: 24 },
+      { slotId: newId('sig'), roleTitle: '复核', minHeightMm: 24 },
+      { slotId: newId('sig'), roleTitle: '审批', minHeightMm: 24 },
+    ],
+  };
+}
+
+export function createImageBlock(resourceKey = 'diagram-key'): ImageBlock {
+  return {
+    kind: 'image',
+    blockId: newId('blk-img'),
+    label: '图片',
+    resourceKey,
+    widthMm: 60,
+    heightMm: 30,
+    align: 'center',
+    required: true,
+    captionFontSizePt: 8.5,
+  };
+}
+
+export function createCheckGroupBlock(fieldKey = ''): CheckGroupBlock {
+  return {
+    kind: 'checkGroup',
+    blockId: newId('blk-check'),
+    label: '勾选组',
+    fieldKey,
+    columns: 3,
+    fontSizePt: 9.5,
+    required: false,
+    options: [
+      { optionKey: 'opt-a', label: '选项甲' },
+      { optionKey: 'opt-b', label: '选项乙' },
+    ],
+  };
+}
+
+/** 由目录中的集合字段生成分组区块：默认带上分组头，若含子集合则自动生成内嵌明细表。 */
+export function createGroupFromCollection(collection: FieldDescriptor): GroupBlock {
+  const childrenFields = collection.children ?? [];
+  const titleField = childrenFields.find((c) => c.dataType === 'string');
+  const nestedCollection = childrenFields.find((c) => c.dataType === 'collection');
+  const childBlocks: ReportBlock[] = [];
+  if (nestedCollection) {
+    childBlocks.push(createTableFromCollection(nestedCollection));
+  } else {
+    childBlocks.push(createParagraphBlock(titleField ? `{{${titleField.fieldKey}}}` : '分组内容'));
+  }
+
+  return {
+    kind: 'group',
+    blockId: newId('blk-group'),
+    label: `${collection.label}分组`,
+    datasetKey: collection.fieldKey,
+    ...(titleField ? { groupKeyField: titleField.fieldKey } : {}),
+    headerTemplate: titleField ? `第 {{@groupNumber}} 组 · {{${titleField.fieldKey}}}` : `第 {{@groupNumber}} 组`,
+    keepHeaderWithFirstChild: true,
+    repeatHeaderOnPages: true,
+    continuationSuffix: '（续）',
+    emptyText: '暂无分组数据',
+    children: childBlocks,
+  };
+}
+
+export function createColumnFromField(field: FieldDescriptor): TableColumn {
+  const isNumber = field.dataType === 'number';
+  const decimals = field.decimals;
+  return {
+    columnId: `col-${field.fieldKey}`,
+    headerText: field.label,
+    fieldKey: field.fieldKey,
+    widthWeight: isNumber ? 1.2 : 2,
+    align: isNumber ? 'right' : 'left',
+    required: field.required,
+    allowRowSplit: false,
+    ...(isNumber && decimals !== undefined
+      ? { format: { decimals, useGrouping: decimals > 0 } }
+      : {}),
+  };
+}
+
+export function createRowNumberColumn(): TableColumn {
+  return {
+    columnId: 'col-seq',
+    headerText: '序号',
+    fieldKey: '@rowNumber',
+    widthWeight: 0.8,
+    align: 'center',
+    required: false,
+    allowRowSplit: false,
+  };
+}
+
+/** 由目录中的集合字段生成明细表：序号列 + 各子字段列，数值列继承目录声明的小数位。 */
+export function createTableFromCollection(collection: FieldDescriptor): TableBlock {
+  const children = collection.children ?? [];
+  const columns = [createRowNumberColumn(), ...children.map(createColumnFromField)];
+  const rowKeyField = children.find((c) => c.required && c.dataType === 'string')?.fieldKey;
+  return {
+    kind: 'table',
+    blockId: newId('blk-table'),
+    label: collection.label,
+    datasetKey: collection.fieldKey,
+    ...(rowKeyField ? { rowKeyField } : {}),
+    showRowNumber: true,
+    repeatHeaderOnPages: true,
+    keepHeaderWithFirstRow: true,
+    emptyText: '暂无明细数据',
+    columns,
+    summaryCells: [],
+  };
+}
+
+/** 把一个标量字段加入主表：优先加入当前选中的 fieldGrid，否则新建一个。 */
+export function addScalarFieldToTemplate(
+  template: ReportTemplate,
+  field: FieldDescriptor,
+  selectedBlockId: string | null,
+): { template: ReportTemplate; blockId: string } {
+  const next = cloneDeep(template);
+  let grid = next.blocks.find((b): b is FieldGridBlock => b.kind === 'fieldGrid' && b.blockId === selectedBlockId);
+  if (!grid) {
+    grid = createFieldGridBlock();
+    next.blocks.push(grid);
+  }
+
+  const decimals = field.dataType === 'number' ? field.decimals : undefined;
+  grid.items.push({
+    itemId: newId('fg'),
+    label: field.label,
+    fieldKey: field.fieldKey,
+    required: field.required,
+    ...(decimals !== undefined ? { format: { decimals, useGrouping: decimals > 0 } } : {}),
+  });
+  return { template: next, blockId: grid.blockId };
+}
+
+export function moveItem<T>(items: T[], index: number, delta: -1 | 1): boolean {
+  const target = index + delta;
+  if (index < 0 || index >= items.length || target < 0 || target >= items.length) {
+    return false;
+  }
+
+  const [moved] = items.splice(index, 1);
+  items.splice(target, 0, moved as T);
+  return true;
+}
+
+export interface BlockLocation {
+  block: ReportBlock;
+  siblings: ReportBlock[];
+  index: number;
+  ancestorGroups: GroupBlock[];
+}
+
+export function findBlockLocation(
+  blocks: ReportBlock[],
+  blockId: string | null,
+  ancestors: GroupBlock[] = [],
+): BlockLocation | undefined {
+  if (!blockId) {
+    return undefined;
+  }
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    if (block.blockId === blockId) {
+      return { block, siblings: blocks, index: i, ancestorGroups: ancestors };
+    }
+
+    if (block.kind === 'group') {
+      const found = findBlockLocation(block.children, blockId, [...ancestors, block]);
+      if (found) {
+        return found;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function findBlock(template: ReportTemplate, blockId: string | null): ReportBlock | undefined {
+  return findBlockLocation(template.blocks, blockId)?.block;
+}
+
+/** 按所属分组链解析某区块在目录中的当前字段集合（用于分组内子区块绑定字段与子集合）。 */
+export function resolveScopedCatalogFields(
+  catalog: DataCatalog,
+  ancestorGroups: GroupBlock[],
+): FieldDescriptor[] {
+  let fields = catalog.fields;
+  for (const group of ancestorGroups) {
+    const dataset = fields.find((f) => f.fieldKey === group.datasetKey && f.dataType === 'collection');
+    fields = dataset?.children ?? [];
+  }
+
+  return fields;
+}
