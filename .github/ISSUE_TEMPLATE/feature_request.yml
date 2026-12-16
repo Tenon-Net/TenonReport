@@ -1,0 +1,24 @@
+name: 功能建议（Feature Request）
+description: 提出新控件、排版规则、导出能力或宿主集成改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 描述需要在什么单据或报表场景下使用该能力
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案与模块归属
+      description: 说明建议放在公共引擎/前端组件层，还是作为宿主侧扩展能力实现
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或补充说明
+      description: 若有参考标准（如 PDF 分页行为、打印尺寸约束等）请补充说明
