@@ -50,8 +50,8 @@ npm run build
 # 浏览器端到端验收（Windows 默认复用 Microsoft Edge）
 npx playwright test
 
-# 打包检查：生成 NuGet 包与 @tenon-report/vue npm tarball
-dotnet pack TenonReport.sln -c Release -o TestResults/nupkg
+# 打包检查（生成本地测试用 NuGet 包与 @tenon-report/vue npm tarball，暂不自动推送远端包源）
+dotnet pack TenonReport.sln -c Release -o TestResults/nupkg -p:Version=0.1.0-local.1
 npm pack --workspace=@tenon-report/vue --pack-destination TestResults/npm
 
 # Windows 一键启动 / 查看状态 / 停止（也可直接双击 start-demo.cmd / stop-demo.cmd）
@@ -80,8 +80,8 @@ npm run dev --workspace=tenon-report-sample-web
 
 公共能力与示例应用已按目录隔离，迁移到实际业务项目时按以下方式接入：
 
-1. **后端引用**：引入 `TenonReport.Contracts` 与 `TenonReport.Engine`（本地测试可通过 `dotnet pack` 输出的 NuGet 包或项目引用集成）。在应用启动时通过 `ReportFontRegistry` 注册受控静态字体，并实例化 `ReportRenderer` 执行 `Render(RenderRequest)`。
-2. **前端挂载**：安装并引入 `@tenon-report/vue` 及其 `peerDependencies`（`vue`、`naive-ui`、`@vicons/ionicons5`），按需引入样式 `import '@tenon-report/vue/style.css'` 后挂载 `<TenonDesigner />` 与 `<TenonViewer />`。具体数据协议可参考 `samples/tenon-report-sample-web/src/api/`。
+1. **后端引用**：目前建议在目标项目中通过本地 `<ProjectReference>`（直接引用 `TenonReport.Engine.csproj`）或本地 `dotnet pack` 目录源引用 `TenonReport.Contracts` 与 `TenonReport.Engine`。在应用启动时通过 `ReportFontRegistry` 注册受控静态字体，并实例化 `ReportRenderer` 执行 `Render(RenderRequest)`。
+2. **前端挂载**：通过本地 `.tgz` 或 Vite `resolve.alias` 引入 `@tenon-report/vue`（及 `peerDependencies`：`vue`、`naive-ui`、`@vicons/ionicons5`），显式引入样式 `import '@tenon-report/vue/style.css'` 并向组件传入 `pdfjs-dist/build/pdf.worker.min.mjs?url`。详情与代码示例见 [接入既有 Vue 3 与 .NET 应用](docs/host-integration.md)。
 3. **替换示例宿主中的演示实现**：
    - **身份与权限**：`samples/TenonReport.Sample.Host/HostApi.cs` 中的 `Roles` 通过请求头 `X-Demo-Role` 模拟角色，仅作本地演示；真实项目必须替换为服务端登录鉴权与单据权限校验。
    - **存储与归档**：`samples/TenonReport.Sample.Host/HostStorageService.cs` 使用本地目录 `App_Data` 存放 JSON 与 PDF；生产环境应替换为数据库及对象存储，并保留修订号并发控制与归档幂等校验。
@@ -91,5 +91,5 @@ npm run dev --workspace=tenon-report-sample-web
 
 - 本项目采用 [Apache License 2.0](LICENSE) 开源协议。
 - 欢迎通过 Issue 和 Pull Request 参与贡献，提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-- 变更日志见 [CHANGELOG.md](CHANGELOG.md)，发版及 NuGet Trusted Publishing 配置见 [发布手册](docs/releasing.md)。
+- 变更日志见 [CHANGELOG.md](CHANGELOG.md)，本地打包及后续发版规划见 [本地打包与发版说明](docs/releasing.md)（当前阶段未启用自动推送至 NuGet/npm）。
 - 请勿在 Issue、测试或示例中添加真实业务单据、连接凭证、个人敏感信息或未经授权的字体/图片素材。

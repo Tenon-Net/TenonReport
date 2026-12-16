@@ -1,24 +1,77 @@
 # 接入既有 Vue 3 与 .NET 应用
 
-## 第一个可运行版本
+## 一、在其他项目中本地引用测试（推荐先行）
 
-先在 TenonReport 的示例应用跑通采购单。设计器从空白 A4 模板开始，绑定单号和一行明细，保存后关闭并重开。依次载入 5 条和 91 条虚构数据，由 .NET 后端生成 PDF。查看器从这次生成的文件提供预览、打印和下载。
+在公开发布到 NuGet / npm 前，建议直接在目标业务项目中通过本地源码引用或本地包产物联调验证。
 
-## 嵌入宿主应用
+### 1. `.NET` 后端集成（需 `.NET 10 SDK`）
 
-1. 宿主在打印设置页挂载 Vue 3 设计器，传入字段定义和脱敏样例。设计器通过宿主提供的操作加载、保存模板和请求样张。
-2. 宿主后端校验模板编辑权限，保存模板草稿与版本。预览使用草稿及样例数据，返回 PDF 或能定位到字段、区块的错误。
-3. 在业务详情页挂载查看器。用户发起出件时，宿主后端按单据权限读取业务快照，选择已发布模板，调用报表引擎。查看器接收生成的 PDF。
-4. 正式文件由宿主按业务用途生成和归档，记录单据版次、模板版本及文件指纹。历史下载读取当时保存的文件，并再次核对访问权限。
+- **方式 A：直接引用工程源码（推荐联调期使用，便于单步调试与同步修改）**
 
-首版随宿主部署。模板编辑权限、单据授权、业务计算、审批和归档由宿主处理。TenonReport 接收模板与已准备好的数据，负责字段绑定、排版、分页和生成结果。首个宿主接入先验收样张，再接入真实单据。
+  在目标项目的宿主 `.csproj` 中加入相对路径引用（按实际目录深度调整，不要将本机绝对路径提交到仓库）：
 
-## 验收
+  ```xml
+  <ItemGroup>
+    <ProjectReference Include="..\..\TenonReport\src\dotnet\TenonReport.Engine\TenonReport.Engine.csproj" />
+  </ItemGroup>
+  ```
 
-- 保存并重开后，布局和字段绑定保持一致。
-- 用同一模板生成短样张和多页样张，检查连续行号、重复表头和中文文本。
-- 同一次生成的预览、打印与下载使用同一份 PDF。
-- 缺少必填字段时定位到相应控件，宿主权限不足时拒绝对应操作。
-- 接入第二套业务样板时，通过更换模板和数据映射复用同一报表引擎。
+  引用 `TenonReport.Engine` 会自动传递引入 `TenonReport.Contracts` 及 `SkiaSharp`、`HarfBuzzSharp` 依赖。
+
+- **方式 B：使用本地 NuGet 目录源（贴近正式发包效果）**
+
+  在 TenonReport 根目录打本地包（修改代码重新打包时建议递增后缀版本号，避开 NuGet 本地全局缓存）：
+
+  ```powershell
+  dotnet pack TenonReport.sln -c Release -o TestResults/nupkg -p:Version=0.1.0-local.1
+  ```
+
+  然后在目标项目中将本地目录添为 NuGet 源并引用 `TenonReport.Engine`（`0.1.0-local.1`）。
+
+- **后端初始化要点**：
+  1. 启动时通过 `ReportFontRegistry` 注册至少一套受控静态中文字体（`.ttf` / `.otf`），并注册全局单例 `ReportRenderer`。
+  2. 如果多个并发请求共享同一组字体实例，渲染调用建议做好并发门控（示例宿主 `samples/TenonReport.Sample.Host/HostApi.cs` 使用信号量串行保护 HarfBuzz 字体对象）。
+  3. 从 `RenderRequest.Resources` 注入允许当前单据读取的受控图片资源，模板权限、数据读取、修订号并发检查与历史 PDF 归档由宿主自己控制。
+
+### 2. `Vue 3` 前端集成
+
+- **方式 A：通过 `npm pack` 生成的本地 `.tgz` 安装**
+
+  ```powershell
+  # 在 TenonReport 根目录执行
+  npm run build --workspace=@tenon-report/vue
+  npm pack --workspace=@tenon-report/vue --pack-destination TestResults/npm
+  ```
+
+  在目标前端项目确认已安装对等依赖 `vue`、`naive-ui`、`@vicons/ionicons5`，再安装生成的 `tenon-report-vue-0.1.0.tgz`（并在入口引入样式 `import '@tenon-report/vue/style.css';`）。
+
+- **方式 B：通过 Vite `resolve.alias` 直连源码（推荐实时联调）**
+
+  在目标项目的 `vite.config.ts` 中把 `@tenon-report/vue` 指向 TenonReport 的 `src/web/packages/tenon-report-vue/src/index.ts`，同时在 `tsconfig.json` 配置对应 `paths`（参考 [示例前端配置](../samples/tenon-report-sample-web/vite.config.ts)）。
+
+- **前端必配项提示**：
+  1. **PDF.js Worker 地址**：`<TenonViewer />`（及 `<TenonDesigner />` 预览区）不会把 1 MB+ 的 worker 打进组件包。目标项目需安装/保留 `pdfjs-dist`，导入 worker 地址并传入 `:workerSrc="pdfWorkerSrc"`：
+     ```ts
+     import pdfWorkerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+     ```
+     在 Vite 中建议将 `'pdfjs-dist'` 加入 `optimizeDeps.include`。
+  2. **样式导入**：使用构建后包（方式 A）时，请在应用入口引入 `@tenon-report/vue/style.css`；组件内部样式已使用 `scoped` 隔离。
+
+---
+
+## 二、嵌入宿主的职责边界
+
+1. 宿主在打印设置页挂载 `<TenonDesigner />`，传入字段目录与脱敏样例；设计器通过宿主回调完成模板加载、草稿保存与样张渲染。
+2. 宿主后端校验模板编辑权限，保存草稿版本（`expectedRevision`）与不可变发布版本。
+3. 在业务详情页挂载 `<TenonViewer />`。用户发起预览或归档时，宿主后端按权限读取业务快照、选用已发布模板调用 `ReportRenderer` 并落盘文件。
+4. 历史归档只读取当时生成的不可变 PDF 与指纹校验，并每次重新核对访问权限；更新或发布新版模板不能改动历史已归档文件。
+
+## 三、集成验收检查项
+
+- 保存并重开后，版面布局、字段绑定与精度配置保持一致。
+- 同一份模板切换短明细与多页长明细，检查行号连续性、续页表头重复、中文断行和签字区完整性。
+- 同一次生成的预览、打印与下载使用同一份 `pdfBytes`。
+- 缺必填字段或未授权图片能定位到具体控件；无权限用户访问详情、渲染或下载均被宿主拒绝。
+- 目标业务项目接入时，TenonReport 公共模块（`Contracts`、`Engine`、`@tenon-report/vue`）不新增任何具体业务分支。
 
 相关范围见[产品定义](product.md)。
