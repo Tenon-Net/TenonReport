@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\dotnet\TenonReport.Contracts\TenonReport.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\dotnet\TenonReport.Engine\TenonReport.Engine.csproj" />
+  </ItemGroup>
+
+</Project>

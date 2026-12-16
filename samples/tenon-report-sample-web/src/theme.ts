@@ -1,0 +1,103 @@
+import type { GlobalThemeOverrides } from 'naive-ui';
+
+/**
+ * 现代浅色专业工具风主题（飞书 / Figma / Linear 灵感）：
+ * 浅灰画布底 (#F3F5F8) + 纯白纸张/面板 (#FFFFFF) + 精致钴蓝主色 (#2563EB)。
+ */
+export const tenonThemeOverrides: GlobalThemeOverrides = {
+  common: {
+    fontFamily: "'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif",
+    fontFamilyMono: "'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, monospace",
+    fontSize: '13px',
+    fontSizeMini: '11px',
+    fontSizeTiny: '12px',
+    fontSizeSmall: '12px',
+    fontSizeMedium: '13px',
+    fontSizeLarge: '14px',
+    primaryColor: '#2563EB',
+    primaryColorHover: '#1D4ED8',
+    primaryColorPressed: '#1E40AF',
+    primaryColorSuppl: '#3B82F6',
+    infoColor: '#0284C7',
+    infoColorHover: '#0369A1',
+    successColor: '#16A34A',
+    successColorHover: '#15803D',
+    warningColor: '#D97706',
+    warningColorHover: '#B45309',
+    errorColor: '#DC2626',
+    errorColorHover: '#B91C1C',
+    bodyColor: '#F3F5F8',
+    cardColor: '#FFFFFF',
+    modalColor: '#FFFFFF',
+    popoverColor: '#FFFFFF',
+    tableColor: '#FFFFFF',
+    inputColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+    dividerColor: '#E2E8F0',
+    textColorBase: '#0F172A',
+    textColor1: '#0F172A',
+    textColor2: '#475569',
+    textColor3: '#94A3B8',
+    placeholderColor: '#94A3B8',
+    hoverColor: '#F1F5F9',
+    borderRadius: '6px',
+    borderRadiusSmall: '4px',
+    heightTiny: '24px',
+    heightSmall: '28px',
+    heightMedium: '32px',
+    heightLarge: '36px',
+  },
+  Button: {
+    fontWeight: '500',
+    borderRadiusSmall: '6px',
+    borderRadiusMedium: '6px',
+    paddingSmall: '0 10px',
+    paddingMedium: '0 14px',
+  },
+  Card: {
+    borderRadius: '8px',
+    borderColor: '#E2E8F0',
+    paddingSmall: '12px 14px',
+    paddingMedium: '14px 16px',
+    titleFontSizeSmall: '13px',
+    titleFontSizeMedium: '14px',
+    titleFontWeight: '600',
+  },
+  Input: {
+    borderRadius: '6px',
+    border: '1px solid #CBD5E1',
+    borderHover: '1px solid #94A3B8',
+    borderFocus: '1px solid #2563EB',
+    boxShadowFocus: '0 0 0 2px rgba(37, 99, 235, 0.14)',
+  },
+  Select: {
+    peers: {
+      InternalSelection: {
+        borderRadius: '6px',
+        border: '1px solid #CBD5E1',
+        borderHover: '1px solid #94A3B8',
+        borderActive: '1px solid #2563EB',
+        borderFocus: '1px solid #2563EB',
+        boxShadowActive: '0 0 0 2px rgba(37, 99, 235, 0.14)',
+        boxShadowFocus: '0 0 0 2px rgba(37, 99, 235, 0.14)',
+      },
+      InternalSelectMenu: {
+        borderRadius: '8px',
+      },
+    },
+  },
+  Tabs: {
+    tabFontSizeSmall: '13px',
+    tabFontWeightActive: '600',
+    tabPaddingSmallLine: '8px 0',
+  },
+  Tag: {
+    borderRadius: '5px',
+    fontSizeTiny: '11px',
+    fontSizeSmall: '12px',
+  },
+  Alert: {
+    borderRadius: '6px',
+    padding: '8px 12px',
+  },
+};
