@@ -21,3 +21,7 @@ TestResults/
 .playwright-mcp/
 playwright-report/
 test-results/
+*.tsbuildinfo
+.vite/
+App_Data/
+.omx/
