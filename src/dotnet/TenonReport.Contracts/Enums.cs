@@ -1,0 +1,74 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace TenonReport.Contracts;
+
+/// <summary>枚举按 camelCase 字符串序列化（如 "portrait"、"required"）。</summary>
+public sealed class CamelCaseEnumConverter : JsonStringEnumConverter
+{
+    public CamelCaseEnumConverter() : base(JsonNamingPolicy.CamelCase)
+    {
+    }
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum PageOrientation
+{
+    Portrait,
+    Landscape
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum TextAlign
+{
+    Left,
+    Center,
+    Right
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum KeepTogetherMode
+{
+    Auto,
+    Required
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum DiagnosticSeverity
+{
+    Warning,
+    Error
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum RenderStage
+{
+    Schema,
+    Binding,
+    Shaping,
+    Pagination,
+    Rendering
+}
+
+/// <summary>诊断码按原样（UPPER_SNAKE）序列化。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum DiagnosticCode
+{
+    INVALID_SCHEMA,
+    MISSING_REQUIRED_FIELD,
+    FIELD_TYPE_MISMATCH,
+    MISSING_FONT_GLYPH,
+    BLOCK_OVERFLOW_PAGE,
+    RESOURCE_NOT_AUTHORIZED,
+    FONT_NOT_REGISTERED
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum FieldDataType
+{
+    String,
+    Number,
+    Date,
+    Boolean,
+    Collection
+}

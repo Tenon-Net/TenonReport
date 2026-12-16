@@ -1,0 +1,38 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+
+    <!-- NuGet 公共包元数据：默认禁止打包，需要公开发布的库项目显式设置 IsPackable=true -->
+    <IsPackable>false</IsPackable>
+    <Version>0.1.0</Version>
+    <Authors>huguodong</Authors>
+    <Company>Tenon-Net</Company>
+    <Product>TenonReport</Product>
+    <Copyright>Copyright © Tenon-Net</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/Tenon-Net/TenonReport</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Tenon-Net/TenonReport.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon-128.png</PackageIcon>
+    <PackageReleaseNotes>更新日志: https://github.com/Tenon-Net/TenonReport/blob/main/CHANGELOG.md</PackageReleaseNotes>
+
+    <!-- SourceLink 与符号包（.snupkg）：推送 .nupkg 时一并上传 -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\assets\brand\icon-128.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

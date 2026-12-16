@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>TenonReport.Contracts</PackageId>
+    <Description>TenonReport 通用报表契约层，包含模板定义、字段目录、渲染请求与诊断协议。</Description>
+    <PackageTags>report;pdf;template;contracts;tenon</PackageTags>
+  </PropertyGroup>
+
+</Project>
