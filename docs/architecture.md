@@ -65,19 +65,42 @@ TenonReport/
 
 ---
 
-## 3. 五态数据语义与十进制金额约定
+## 3. 五态数据语义、类型兼容矩阵与严格绑定策略
 
-引擎在 `DataBinder` 阶段对传入 `JsonElement` 严格区分 5 种状态：
+### 五态与纯空白必填语义
+引擎在 `DataBinder` 阶段对传入 `JsonElement` 统一按 `effectiveRequired = templateRequired || (catalogDescriptor?.Required ?? false)` 执行必填判定（模板中的可选设置不能绕过 `DataCatalog` 声明的必填约束）：
 
-| 数据状态 | 必填字段行为 | 非必填字段行为 |
-| --- | --- | --- |
-| **缺属性（Undefined）** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 |
-| **显式 `null`** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 |
-| **空字符串 `""`** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 |
-| **空集合 `[]`** | 表格按约定渲染表头 + `emptyText` 提示行（不静默消失） | 同左 |
-| **数值 `0`** | **合法有效值**，按 `decimals` 格式渲染（如 `0.00`），绝不判空 | 同左 |
+| 数据状态 | 必填字段（`effectiveRequired = true`） | 非必填字段（`Compatible` 模式） | 非必填字段（`Strict` 模式） |
+| --- | --- | --- | --- |
+| **缺属性（Undefined）** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 | 无 `Catalog` 时报 `UNDEFINED_FIELD` (`Error`) 阻断；有 `Catalog` 且已声明可选时输出空文本 |
+| **显式 `null`** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 | 若目录声明 `Nullable = false` 报 `FIELD_TYPE_MISMATCH` (`Error`)；否则输出空文本 |
+| **空字符串 `""` 或纯空白（半角/全角空格、`\t`、`\r\n`）** | 报 `MISSING_REQUIRED_FIELD` (`Error`)，阻断出件 | 输出空文本 / 留白提示 | 输出空文本 / 留白提示 |
+| **空集合 `[]`** | 明细表与分组渲染 `emptyText` 提示，多人签署格渲染 `blankHint`（不误报子字段缺失） | 同左 | 同左 |
+| **数值 `0` / 布尔 `false`** | **合法有效值**（按 `decimals` 渲染 `0.00` 或输出 `否`），绝不判空 | 同左 | 同左 |
 
-* **十进制金额原则**：所有数值和金额在引擎内以 `decimal` 解析与格式化（支持 `decimals`、千分位 `useGrouping`、前缀/单位 `prefix` / `unit`），避免 IEEE-754 浮点误差。正式业务金额、舍入与合计结论均由宿主计算好传入，引擎仅负责展示精度控制，首版不提供通用表达式脚本引擎。
+* **原始文本保留原则**：对非纯空白的有效字符串，引擎绝不无条件执行 `Trim()`，完整保留有意义的前导空格、段落缩进与多行换行。
+* **十进制金额原则**：所有数值和金额在引擎内以 `decimal`（`InvariantCulture`）解析与格式化，仅接受 JSON `Number` 或无千分位歧义的纯十进制字符串（拒绝 `"1,23"` 等易失真的区域千分位输入），避免 IEEE-754 浮点误差与隐式转换。
+
+### 运行时数据类型兼容矩阵（`FieldDataType`）
+* **`String`**：仅接受 JSON `String`；传入 `Boolean`、`Number`、`Object`、`Array` 报 `FIELD_TYPE_MISMATCH`（禁止将 `true` 隐式渲染为“是”）。
+* **`Number`**：接受 JSON `Number`（在 `decimal` 范围内）或标准不变区域十进制数字字符串（`^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$`）；拒绝 `Boolean`、`Object`、`Array` 及含逗号/单位的非法字符串。
+* **`Boolean`**：仅接受 JSON `true` / `false`（显示为“是”/“否”）；拒绝数字或任意字符串隐式转换。
+* **`Date`**：与操作系统区域和服务器本地时区完全解耦（`InvariantCulture`），严格校验真实日历日期（拒绝 `2026-02-30`、平年 `2025-02-29` 及 `MM/dd/yyyy` 歧义格式）。支持 `yyyy-MM-dd`、`yyyy/MM/dd`、`yyyy-MM-dd HH:mm(:ss)` 及 ISO-8601（`yyyy-MM-ddTHH:mm(:ss)(Z|±HH:mm)`，按输入自身偏移量格式化，不转换至服务器本地时区）。
+* **`Collection`**：仅接受 JSON `Array`，且每个集合元素必须为 JSON `Object`；作用域按词法栈严格隔离，禁止同名字段跨层级串读。
+
+### 记录键与分组作用域
+
+* 明细表的 `rowKeyField` 和分组的 `groupKeyField` 只取当前元素。即使没有展示该字段，仍按子目录校验必填、类型和可空性。未指定记录键时使用从 1 开始的行号或组号。
+* 显式指定记录键后，`Strict` 要求每条记录提供有效值。无目录且缺少该属性时返回 `UNDEFINED_FIELD`，必填值缺失或只含空白时返回 `MISSING_REQUIRED_FIELD`。`Compatible` 允许未声明为必填的空键回退到序号。诊断用序号定位出错的元素。
+* 无目录时，`Strict` 只在当前分组读取未限定的字段。`Compatible` 保留从内到外的查找。有目录时，按最近声明该字段的层级读取，缺值时遵循该层级的约束。
+* 分组内的文本占位符可用 `{{@root.key}}` 读取根对象，或用 `{{@parent.key}}` 读取直接上级。显式引用只查指定层，支持点分路径。最外层分组的上级即根对象。
+
+### 模板占位符与字面花括号转义
+* **业务字段**：双花括号 `{{fieldKey}}`（分组内支持 `{{@groupNumber}}`），在 `DataBinder` 阶段一次性解析为字面文本，业务数据中携带的 `{page}`、`{{...}}` 绝不二次解析。
+* **系统变量**：页眉页脚支持 `{page}` 与 `{totalPages}`；可拆行明细列续行前缀支持 `{rowKey}` 与 `{rowNumber}`。对 `{totalPage}` 等疑似系统变量拼写错误或跨区域误用，在 `Compatible` 模式下返回 `Warning` 及 `Suggestion` 修正建议，在 `Strict` 模式下返回 `Error` 阻断；JSON 示例（`{"id": 1}`）、数学集合（`{1, 2, 3}`、`{x | x > 0}`）与中文括注不误判。
+* **字面转义**：使用 `\{` 与 `\}` 可在任意模板区域无警告输出字面 `{`、`}` 及占位符示例（如 `\{page\}`、`\{\{companyName\}\}`）。
+
+* 已知系统变量少写结束括号（如 `{totalPages`）和字段多写结束括号（如 `{{rev}}}`）在兼容模式下给出修正建议，在严格模式下阻止出件。完整 JSON 对象（含嵌套对象）按示例原文输出，其中的变量形文字保留原样。
 
 ---
 
@@ -111,7 +134,7 @@ TenonReport/
 ## 6. 结构化诊断、不可变制品与前端查看器约定
 
 ### 结构化诊断（`RenderDiagnostic`）
-* 字段：`severity`（`Error` | `Warning`）、`code`（`INVALID_SCHEMA` | `MISSING_REQUIRED_FIELD` | `FIELD_TYPE_MISMATCH` | `MISSING_FONT_GLYPH` | `BLOCK_OVERFLOW_PAGE` | `RESOURCE_NOT_AUTHORIZED` | `FONT_NOT_REGISTERED`）、`stage`（`Schema` | `Binding` | `Shaping` | `Pagination` | `Rendering`）、`blockId`、`columnId`、`fieldKey`、`recordKey`、`pageNumber`、`message`。
+* 字段：`severity`（`Error` | `Warning`）、`code`（`INVALID_SCHEMA` | `MISSING_REQUIRED_FIELD` | `FIELD_TYPE_MISMATCH` | `MISSING_FONT_GLYPH` | `BLOCK_OVERFLOW_PAGE` | `RESOURCE_NOT_AUTHORIZED` | `FONT_NOT_REGISTERED` | `UNDEFINED_FIELD`）、`stage`（`Schema` | `Binding` | `Shaping` | `Pagination` | `Rendering`）、`blockId`、`columnId`、`fieldKey`、`recordKey`、`pageNumber`、`expression`（可选出错表达式）、`suggestion`（可选修正建议）、`message`。
 * **阻断规则**：只要存在任意 `Error`，`RenderResult.Success` 必须为 `false` 且 `PdfBytes` 必须为 `null`，不回传敏感业务原值或内部堆栈。
 
 ### 宿主防旧提交与 `TenonViewer` 同源 PDF

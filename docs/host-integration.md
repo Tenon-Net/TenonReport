@@ -32,6 +32,15 @@
   1. 启动时通过 `ReportFontRegistry` 注册至少一套受控静态中文字体（`.ttf` / `.otf`），并注册全局单例 `ReportRenderer`。
   2. 如果多个并发请求共享同一组字体实例，渲染调用建议做好并发门控（示例宿主 `samples/TenonReport.Sample.Host/HostApi.cs` 使用信号量串行保护 HarfBuzz 字体对象）。
   3. 从 `RenderRequest.Resources` 注入允许当前单据读取的受控图片资源，模板权限、数据读取、修订号并发检查与历史 PDF 归档由宿主自己控制。
+  4. **绑定校验策略与水印控制（由服务端宿主决定）**：
+     - `RenderRequest.Binding` 支持 `BindingMode.Compatible`（默认兼容模式：设计态草稿预览可对未知单花括号变量给出 `Warning` 提示，无目录时允许可选字段缺省）与 `BindingMode.Strict`（严格模式：正式单据出件与归档推荐在服务端固定开启，强制检查无目录时的字段存在性、`DataCatalog` 的 `Nullable = false` 非空约束，并将未知系统变量升级为阻断 `Error`）。请勿由前端请求参数直接决定正式出件的校验等级。
+     - `RenderRequest.Watermark` 可按单据状态（如草稿/受控预览）注入 `PageWatermarkOptions`，开启或关闭水印不改变正文分页与总页数。
+
+#### 旧模板切换到严格模式
+
+用一份有长行的样例检查续页编号。若希望使用行号或组号，清空对应的 `rowKeyField` 或 `groupKeyField`。若指定了记录键，确保每条元素都提供有效值。
+
+检查无字段目录的分组模板。假设订单和明细都有 `code`，在分组文本中用 `{{code}}` 取当前记录，用 `{{@root.code}}` 取订单编号，用 `{{@parent.code}}` 取直接上级编号。保存前用宿主实际的绑定模式执行 `ValidateTemplate` 和样例渲染，同时核对诊断与 PDF 内容。
 
 ### 2. `Vue 3` 前端集成
 
