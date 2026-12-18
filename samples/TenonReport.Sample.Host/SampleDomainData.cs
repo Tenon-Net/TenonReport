@@ -50,6 +50,9 @@ public static class SampleDomainData
             new FieldDescriptor { FieldKey = "reviewer", Label = "财务复核", DataType = FieldDataType.String, SampleValue = "林复核" },
             new FieldDescriptor { FieldKey = "approver", Label = "部门审批", DataType = FieldDataType.String, SampleValue = "周审批" },
             new FieldDescriptor { FieldKey = "signDate", Label = "签字日期", DataType = FieldDataType.Date, SampleValue = "2026-12-16" },
+            new FieldDescriptor { FieldKey = "companyName", Label = "企业名称", DataType = FieldDataType.String, SampleValue = "星河制造集团有限公司" },
+            new FieldDescriptor { FieldKey = "documentRevision", Label = "版本号", DataType = FieldDataType.String, SampleValue = "V1.0" },
+            new FieldDescriptor { FieldKey = "classification", Label = "密级", DataType = FieldDataType.String, SampleValue = "内部受控" },
             new FieldDescriptor
             {
                 FieldKey = "items",
@@ -76,7 +79,9 @@ public static class SampleDomainData
                 new("sample-5", "常规订单（5 条明细）", BuildOrderData("PO-20261216-005", 5), CatalogKey),
                 new("sample-91", "大批量订单（91 条明细）", BuildOrderData("PO-20261216-091", 91), CatalogKey),
                 new("sample-empty", "空明细订单", BuildOrderData("PO-20261216-000", 0), CatalogKey),
-                new("sample-missing-qty", "缺少数量（校验异常）", BuildOrderData("PO-20261216-ERR", 5, missingQuantityOnSecondRow: true), CatalogKey)
+                new("sample-missing-qty", "缺少数量（校验异常）", BuildOrderData("PO-20261216-ERR", 5, missingQuantityOnSecondRow: true), CatalogKey),
+                new("sample-blank-orderno", "单号纯空格（校验异常）", BuildOrderData("   ", 5), CatalogKey),
+                new("sample-invalid-date", "非法日期（校验异常）", BuildOrderData("PO-20261216-DATE", 5, overrideOrderDate: "2026-02-30"), CatalogKey)
             ];
 
     public static IReadOnlyList<DesignerSample> CreateInspectionDesignerSamples() =>
@@ -117,7 +122,11 @@ public static class SampleDomainData
             .Concat(CreateInspections())
             .FirstOrDefault(d => string.Equals(d.OrderId, documentId, StringComparison.Ordinal));
 
-    public static JsonElement BuildOrderData(string orderNo, int rowCount, bool missingQuantityOnSecondRow = false)
+    public static JsonElement BuildOrderData(
+        string orderNo,
+        int rowCount,
+        bool missingQuantityOnSecondRow = false,
+        object? overrideOrderDate = null)
     {
         var items = new List<Dictionary<string, object?>>(rowCount);
         decimal total = 0m;
@@ -150,7 +159,7 @@ public static class SampleDomainData
         return JsonSerializer.SerializeToElement(new Dictionary<string, object?>
         {
             ["orderNo"] = orderNo,
-            ["orderDate"] = "2026-12-16",
+            ["orderDate"] = overrideOrderDate ?? "2026-12-16",
             ["vendorName"] = "北辰精密器材有限公司",
             ["warehouseName"] = "一号成品仓",
             ["remark"] = "按合同约定分批验收入库",
@@ -159,6 +168,9 @@ public static class SampleDomainData
             ["reviewer"] = "林复核",
             ["approver"] = "周审批",
             ["signDate"] = "2026-12-16",
+            ["companyName"] = rowCount > 20 ? "瀚海工业装备有限公司" : "星河制造集团有限公司",
+            ["documentRevision"] = rowCount > 20 ? "V2.1" : "V1.0",
+            ["classification"] = "内部受控",
             ["items"] = items
         });
     }
@@ -254,6 +266,21 @@ public static class SampleDomainData
             new FieldDescriptor { FieldKey = "reviewer", Label = "技术复核人", DataType = FieldDataType.String, SampleValue = "钱复核" },
             new FieldDescriptor { FieldKey = "approver", Label = "安全负责人", DataType = FieldDataType.String, SampleValue = "孙批准" },
             new FieldDescriptor { FieldKey = "reviewDate", Label = "复核日期", DataType = FieldDataType.Date, SampleValue = "2026-12-16" },
+            new FieldDescriptor { FieldKey = "companyName", Label = "企业名称", DataType = FieldDataType.String, SampleValue = "星桥设施管理服务有限公司" },
+            new FieldDescriptor { FieldKey = "documentRevision", Label = "版本号", DataType = FieldDataType.String, SampleValue = "V1.2" },
+            new FieldDescriptor { FieldKey = "classification", Label = "密级", DataType = FieldDataType.String, SampleValue = "内部公开" },
+            new FieldDescriptor
+            {
+                FieldKey = "reviewers",
+                Label = "会签审批记录",
+                DataType = FieldDataType.Collection,
+                Children =
+                [
+                    new FieldDescriptor { FieldKey = "name", Label = "签署人姓名", DataType = FieldDataType.String, SampleValue = "陈会签" },
+                    new FieldDescriptor { FieldKey = "department", Label = "所属部门", DataType = FieldDataType.String, SampleValue = "安全管理部" },
+                    new FieldDescriptor { FieldKey = "date", Label = "签署日期", DataType = FieldDataType.Date, SampleValue = "2026-12-16" }
+                ]
+            },
             new FieldDescriptor
             {
                 FieldKey = "zones",
@@ -381,6 +408,14 @@ public static class SampleDomainData
             ["reviewer"] = "钱复核",
             ["approver"] = "孙批准",
             ["reviewDate"] = "2026-12-16",
+            ["companyName"] = longNarrative ? "华东园区物业运营管理有限公司" : "星桥设施管理服务有限公司",
+            ["documentRevision"] = longNarrative ? "V3.0" : "V1.2",
+            ["classification"] = "内部公开",
+            ["reviewers"] = new[]
+            {
+                new Dictionary<string, object?> { ["name"] = "陈会签", ["department"] = "安全管理部", ["date"] = "2026-12-16" },
+                new Dictionary<string, object?> { ["name"] = "周复核", ["department"] = "工程技术部", ["date"] = "2026-12-16" }
+            },
             ["zones"] = zones
         });
     }

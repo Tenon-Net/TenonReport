@@ -14,6 +14,7 @@ public sealed record OrderRenderRequest(string TemplateKey, int? TemplateVersion
 public sealed record ArchiveRequest(string ArtifactId, string ExpectedSnapshotVersion);
 public sealed record PublishTemplateRequest(int ExpectedRevision);
 public sealed record MigrateTemplateCatalogRequest(string CatalogKey);
+public sealed record UpdateBindingPolicyRequest(BindingMode DesignerPreviewMode);
 
 public sealed record RenderResponse(bool Success, ArtifactMeta? Artifact, IReadOnlyList<RenderDiagnostic> Diagnostics);
 
@@ -54,6 +55,22 @@ public static class HostApi
         var api = app.MapGroup("/api");
 
         api.MapGet("/health", () => Results.Ok(new { service = "TenonReport.Sample.Host", status = "ok" }));
+
+        api.MapGet("/host/binding-policy", (HttpContext ctx, HostStorageService store) =>
+        {
+            if (Roles.Get(ctx) == Roles.Guest)
+            {
+                return Forbidden("需要登录角色权限。");
+            }
+
+            return Results.Ok(store.GetBindingPolicy());
+        });
+
+        api.MapPut("/host/binding-policy", (HttpContext ctx, HostStorageService store, UpdateBindingPolicyRequest body) =>
+            Guard(ctx, role => role == Roles.Admin, "仅宿主管理员可调整服务端设计预览校验策略。")
+            ?? (!Enum.IsDefined(body.DesignerPreviewMode)
+                ? Error(400, "INVALID_BINDING_MODE", "未知的绑定校验模式。")
+                : Results.Ok(store.SetDesignerPreviewBindingMode(body.DesignerPreviewMode))));
 
         // ───── 模板设计（需模板编辑权）─────
 
@@ -134,13 +151,14 @@ public static class HostApi
                 return Error(ex.StatusCode, ex.Code, ex.Message);
             }
 
+            var previewMode = store.GetBindingPolicy().DesignerPreviewMode;
             var template = body.Template with { TemplateKey = body.TemplateKey };
-            var criteriaHash = Sha256Hex($"{body.TemplateKey}|{body.Revision}|{body.SampleKey}|{catalogKey}|{TenonJson.SerializeTemplate(template)}");
+            var criteriaHash = Sha256Hex($"{body.TemplateKey}|{body.Revision}|{body.SampleKey}|{catalogKey}|{previewMode}|{TenonJson.SerializeTemplate(template)}");
             var meta = new ArtifactMeta(
                 NewId("art"), "previewSample", null, null, body.TemplateKey, $"draft-r{body.Revision}", criteriaHash,
                 0, string.Empty, $"preview-{body.SampleKey}.pdf", sample.Label, DateTimeOffset.UtcNow);
 
-            return Results.Ok(await RenderAndStoreAsync(renderer, store, template, sample.Data, catalog, meta));
+            return Results.Ok(await RenderAndStoreAsync(renderer, store, template, sample.Data, catalog, meta, previewMode));
         });
 
         // ───── 业务单据（需单据访问权）─────
@@ -221,7 +239,7 @@ public static class HostApi
                 NewId("art"), "formalCandidate", orderId, order.SnapshotVersion, body.TemplateKey, label, criteriaHash,
                 0, string.Empty, $"{orderId}-{body.TemplateKey}-{label}.pdf", order.Title, DateTimeOffset.UtcNow, body.PurposeNote);
 
-            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, order.Data, store.GetCatalog(SampleDomainData.CatalogKey), meta));
+            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, order.Data, store.GetCatalog(SampleDomainData.CatalogKey), meta, BindingMode.Strict));
         });
 
         api.MapPost("/orders/{orderId}/archives", (HttpContext ctx, HostStorageService store, string orderId, ArchiveRequest body) =>
@@ -291,7 +309,7 @@ public static class HostApi
                 NewId("art"), "formalCandidate", inspectionId, inspection.SnapshotVersion, body.TemplateKey, label, criteriaHash,
                 0, string.Empty, $"{inspectionId}-{body.TemplateKey}-{label}.pdf", inspection.Title, DateTimeOffset.UtcNow, body.PurposeNote);
 
-            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, inspection.Data, store.GetCatalog(SampleDomainData.InspectionCatalogKey), meta));
+            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, inspection.Data, store.GetCatalog(SampleDomainData.InspectionCatalogKey), meta, BindingMode.Strict));
         });
 
         api.MapPost("/inspections/{inspectionId}/archives", (HttpContext ctx, HostStorageService store, string inspectionId, ArchiveRequest body) =>
@@ -414,19 +432,21 @@ public static class HostApi
         ReportTemplate template,
         JsonElement data,
         DataCatalog catalog,
-        ArtifactMeta meta)
+        ArtifactMeta meta,
+        BindingMode bindingMode)
     {
         RenderResult result;
         await RenderGate.WaitAsync();
         try
         {
-            // 示例宿主串行渲染，避免多个请求同时使用同一个 HarfBuzz 字体对象；由宿主注入受控资源表
+            // 示例宿主串行渲染，避免多个请求同时使用同一个 HarfBuzz 字体对象；由宿主注入受控资源表与服务端受控校验等级
             result = renderer.Render(new RenderRequest
             {
                 Template = template,
                 Data = data,
                 Catalog = catalog,
-                Resources = SampleDomainData.CreateAuthorizedResources()
+                Resources = SampleDomainData.CreateAuthorizedResources(),
+                Binding = new BindingOptions { Mode = bindingMode }
             });
         }
         finally

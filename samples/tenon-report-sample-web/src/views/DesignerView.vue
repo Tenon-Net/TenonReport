@@ -14,6 +14,7 @@ import {
   TenonDesigner,
   TenonViewer,
   createRequestSequencer,
+  type BindingMode,
   type DataCatalog,
   type RenderDiagnostic,
   type ReportTemplate,
@@ -37,11 +38,17 @@ import {
 } from '@/api';
 import { fingerprint } from '@/lib/criteria';
 
-const props = defineProps<{
-  catalog: DataCatalog | null;
-  catalogKey: DemoCatalogKey;
-  canEdit: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    catalog: DataCatalog | null;
+    catalogKey: DemoCatalogKey;
+    canEdit: boolean;
+    previewBindingMode?: BindingMode;
+  }>(),
+  {
+    previewBindingMode: 'compatible',
+  },
+);
 
 const emit = defineEmits<{
   (e: 'error', message: string): void;
@@ -140,16 +147,16 @@ const canPreview = computed(
     samples.value.some((s) => s.key === selectedSample.value && s.catalogKey === props.catalogKey),
 );
 
-function criteriaOf(tpl: ReportTemplate, sampleKey: string, catalogKey: DemoCatalogKey): ViewerCriteriaSnapshot {
+function criteriaOf(tpl: ReportTemplate, sampleKey: string, catalogKey: DemoCatalogKey, bindingMode: BindingMode): ViewerCriteriaSnapshot {
   return {
     templateKey: tpl.templateKey,
     templateRevision: 'draft',
-    criteriaHash: fingerprint({ tpl, sampleKey, catalogKey }),
+    criteriaHash: fingerprint({ tpl, sampleKey, catalogKey, bindingMode }),
   };
 }
 
 const pendingCriteria = computed<ViewerCriteriaSnapshot | null>(() =>
-  template.value ? criteriaOf(template.value, selectedSample.value, props.catalogKey) : null,
+  template.value ? criteriaOf(template.value, selectedSample.value, props.catalogKey, props.previewBindingMode) : null,
 );
 
 function testIdProps(id: string): Record<string, string> {
@@ -353,10 +360,15 @@ async function preview(): Promise<void> {
 
   const seq = sequencer.next();
   const catalogAtStart = props.catalogKey;
+  const modeAtStart = props.previewBindingMode;
   const sampleAtStart = selectedSample.value;
   const requested = JSON.parse(JSON.stringify(template.value)) as ReportTemplate;
-  const applied = criteriaOf(requested, sampleAtStart, catalogAtStart);
+  const applied = criteriaOf(requested, sampleAtStart, catalogAtStart, modeAtStart);
   previewing.value = true;
+  // 发起新一次预览时立即清空上一轮成功结果，杜绝失败时残留旧 PDF 被误认为本次输出
+  artifact.value = null;
+  pdfBytes.value = null;
+  diagnostics.value = [];
   if (viewMode.value === 'design') {
     viewMode.value = 'split';
   }
@@ -384,6 +396,8 @@ async function preview(): Promise<void> {
     artifact.value = toViewerArtifact(response.artifact, applied);
   } catch (error) {
     if (sequencer.isLatest(seq) && props.catalogKey === catalogAtStart) {
+      artifact.value = null;
+      pdfBytes.value = null;
       report(error);
     }
   } finally {
@@ -441,6 +455,7 @@ onMounted(() => void load());
       :saving="saving || publishing || opening"
       :previewing="previewing || samplesLoading || !selectedSample"
       :view-mode="viewMode"
+      :binding-mode="previewBindingMode"
       :hide-create-actions="true"
       @save="save()"
       @publish="publish"

@@ -175,6 +175,10 @@ async function generate(): Promise<void> {
 
   rendering.value = true;
   archiveMessage.value = '';
+  // 发起新一次正式生成时立即清空历史预览文件，防止本次失败时残留上一次成功的 PDF
+  artifact.value = null;
+  pdfBytes.value = null;
+  diagnostics.value = [];
   try {
     const response = await renderInspection(docId, selectedTemplateKey.value, undefined, purposeNote.value);
     if (!renderSequencer.isLatest(seq) || props.role !== roleAtStart) {

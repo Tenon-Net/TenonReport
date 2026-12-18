@@ -1,4 +1,5 @@
 import type {
+  BindingMode,
   DataCatalog,
   RenderDiagnostic,
   ReportTemplate,
@@ -7,6 +8,11 @@ import type {
 } from '@tenon-report/vue';
 
 export type DemoRole = 'admin' | 'template-editor' | 'business-user' | 'guest';
+
+export interface HostBindingPolicy {
+  designerPreviewMode: BindingMode;
+  formalRenderMode: BindingMode;
+}
 
 export interface TemplateSummary {
   templateKey: string;
@@ -164,6 +170,12 @@ export const renameCatalogField = (fieldKey: string, label: string, catalogKey: 
 
 export const getDesignerSamples = (catalogKey: DemoCatalogKey = 'purchase-order') =>
   request<DesignerSampleInfo[]>('GET', `/api/designer/samples?catalogKey=${encodeURIComponent(catalogKey)}`);
+
+export const getHostBindingPolicy = () =>
+  request<HostBindingPolicy>('GET', '/api/host/binding-policy');
+
+export const updateHostBindingPolicy = (designerPreviewMode: BindingMode) =>
+  request<HostBindingPolicy>('PUT', '/api/host/binding-policy', { body: { designerPreviewMode } });
 
 // ───── 模板 ─────
 

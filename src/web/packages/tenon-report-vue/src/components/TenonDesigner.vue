@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRaw, watch } from 'vue';
+import { computed, nextTick, ref, toRaw, watch } from 'vue';
 import {
   NButton,
   NButtonGroup,
@@ -53,6 +53,7 @@ import {
   resolveScopedCatalogFields,
 } from '../templateOps';
 import type {
+  BindingMode,
   CheckGroupBlock,
   DataCatalog,
   FieldDescriptor,
@@ -65,6 +66,9 @@ import type {
   ReportBlock,
   ReportTemplate,
   SignatureGridBlock,
+  SignatureLayoutMode,
+  SignatureSlot,
+  SignatureSlotPlacement,
   TableBlock,
   TableColumn,
   TextAlign,
@@ -84,6 +88,7 @@ const props = withDefaults(
     readonly?: boolean;
     viewMode?: 'design' | 'split' | 'preview';
     hideCreateActions?: boolean;
+    bindingMode?: BindingMode;
   }>(),
   {
     diagnostics: () => [],
@@ -95,6 +100,7 @@ const props = withDefaults(
     readonly: false,
     viewMode: 'design',
     hideCreateActions: false,
+    bindingMode: undefined,
   },
 );
 
@@ -129,6 +135,7 @@ const leftTab = ref<'fields' | 'structure'>('fields');
 const fieldSearch = ref('');
 const selectedBlockId = ref<string | null>(null);
 const selectedColumnId = ref<string | null>(null);
+const rootEl = ref<HTMLElement | null>(null);
 
 function syncFlags(): void {
   canUndo.value = history.canUndo;
@@ -255,6 +262,21 @@ const keepTogetherOptions = [
   { label: '整体保持同页', value: 'required' },
   { label: '允许分页', value: 'auto' },
 ];
+const signatureLayoutModeOptions = [
+  { label: '等宽网格', value: 'grid' },
+  { label: '左右组合栏', value: 'splitColumns' },
+];
+const signaturePlacementOptions = [
+  { label: '默认位置', value: 'auto' },
+  { label: '顶部通栏', value: 'top' },
+  { label: '左栏', value: 'left' },
+  { label: '右栏', value: 'right' },
+];
+const signatureBindingModeOptions = [
+  { label: '单人字段 / 留白', value: 'single' },
+  { label: '多人记录集合', value: 'collection' },
+];
+const slotBindingModeDraft = ref<Record<string, 'single' | 'collection'>>({});
 const scopedScalarOptions = computed(() =>
   scopedScalarFields.value.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
 );
@@ -266,6 +288,9 @@ const scalarFieldOptionalOptions = computed(() => [
   { label: '（留空 / 仅文字）', value: '' },
   ...scalarFields.value.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
 ]);
+const rootScalarFieldOptions = computed(() =>
+  scalarFields.value.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
+);
 const scopedCollectionOptions = computed(() =>
   scopedCollectionFields.value.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
 );
@@ -360,19 +385,71 @@ const errorColumnKeys = computed(
     ),
 );
 const errorCount = computed(() => props.diagnostics.filter((d) => d.severity === 'error').length);
+const warningBlockIds = computed(
+  () => new Set(props.diagnostics.filter((d) => d.severity === 'warning' && d.blockId).map((d) => d.blockId as string)),
+);
+const warningColumnKeys = computed(
+  () =>
+    new Set(
+      props.diagnostics
+        .filter((d) => d.severity === 'warning' && d.blockId && d.columnId)
+        .map((d) => `${d.blockId}:${d.columnId}`),
+    ),
+);
+const warningCount = computed(() => props.diagnostics.filter((d) => d.severity === 'warning').length);
+
+function selectExpressionInInput(el: HTMLElement | null | undefined, expression?: string): void {
+  if (!el) {
+    return;
+  }
+  el.scrollIntoView({ block: 'center' });
+  el.focus();
+  if (expression && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+    const idx = el.value.indexOf(expression);
+    if (idx >= 0) {
+      el.setSelectionRange(idx, idx + expression.length);
+    }
+  }
+}
 
 function selectPage(): void {
   selectedBlockId.value = null;
   selectedColumnId.value = null;
+  focusedBandTarget.value = null;
 }
 
 function selectBlock(blockId: string, columnId: string | null = null): void {
   selectedBlockId.value = blockId;
   selectedColumnId.value = columnId;
+  focusedBandTarget.value = null;
 }
 
-/** 供宿主在用户点击查看器诊断时调用：按稳定的 blockId / columnId 递归聚焦到对应控件（支持分组内嵌套区块）。 */
+/** 供宿主在用户点击查看器诊断时调用：按稳定的 blockId / columnId 递归聚焦到对应控件（支持页眉页脚区域与分组内嵌套区块）。 */
 function focusDiagnostic(diagnostic: RenderDiagnostic): void {
+  if (diagnostic.blockId === 'page-header' || diagnostic.blockId === 'page-footer') {
+    const band: BandName = diagnostic.blockId === 'page-header' ? 'header' : 'footer';
+    const col = diagnostic.columnId;
+    const side: BandSideKey =
+      col === 'center' ? 'centerText' : col === 'right' ? 'rightText' : 'leftText';
+    selectedBlockId.value = null;
+    selectedColumnId.value = null;
+    if (band === 'header') {
+      activeHeaderSide.value = side;
+    } else {
+      activeFooterSide.value = side;
+    }
+    focusedBandTarget.value =
+      col === 'left' || col === 'center' || col === 'right'
+        ? `${diagnostic.blockId}:${col}`
+        : diagnostic.blockId;
+    const targetShort = col === 'center' || col === 'right' ? col : 'left';
+    void nextTick(() => {
+      const input = rootEl.value?.querySelector<HTMLElement>(`[data-testid="prop-${band}-${targetShort}"]`);
+      selectExpressionInInput(input, diagnostic.expression);
+    });
+    return;
+  }
+
   const block = findBlockLocation(props.template.blocks, diagnostic.blockId ?? null)?.block;
   if (!block) {
     selectPage();
@@ -381,6 +458,68 @@ function focusDiagnostic(diagnostic: RenderDiagnostic): void {
 
   const hasColumn = block.kind === 'table' && block.columns.some((c) => c.columnId === diagnostic.columnId);
   selectBlock(block.blockId, hasColumn ? (diagnostic.columnId ?? null) : null);
+
+  void nextTick(() => {
+    const root = rootEl.value;
+    if (!root) {
+      return;
+    }
+
+    if (block.kind === 'title' || block.kind === 'paragraph') {
+      selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-text"]'), diagnostic.expression);
+      return;
+    }
+
+    if (block.kind === 'fieldGrid' && diagnostic.columnId) {
+      const card = root.querySelector<HTMLElement>(`[data-testid="grid-item-${diagnostic.columnId}"]`);
+      card?.scrollIntoView({ block: 'center' });
+      card?.querySelector<HTMLElement>('input, textarea')?.focus();
+      return;
+    }
+
+    if (block.kind === 'table') {
+      if (hasColumn) {
+        root.querySelector<HTMLElement>('[data-testid="column-properties"]')?.scrollIntoView({ block: 'center' });
+      } else if (diagnostic.fieldKey) {
+        root.querySelector<HTMLElement>('[data-testid="prop-summary-field"]')?.scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
+
+    if (block.kind === 'signatureGrid') {
+      if (diagnostic.columnId === 'header') {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-sig-header-text"]'), diagnostic.expression);
+      } else if (diagnostic.columnId) {
+        const slotCard = root.querySelector<HTMLElement>(`[data-testid="slot-${diagnostic.columnId}"]`);
+        slotCard?.scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
+
+    if (block.kind === 'group') {
+      if (diagnostic.columnId === 'header') {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-group-header"]'), diagnostic.expression);
+      } else if (diagnostic.columnId === 'footer') {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-group-footer"]'), diagnostic.expression);
+      } else {
+        root.querySelector<HTMLElement>('[data-testid="prop-group-dataset"]')?.scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
+
+    if (block.kind === 'image') {
+      if (diagnostic.columnId === 'caption') {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-image-caption"]'), diagnostic.expression);
+      } else {
+        root.querySelector<HTMLElement>('[data-testid="prop-image-resource-field"]')?.scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
+
+    if (block.kind === 'checkGroup') {
+      root.querySelector<HTMLElement>('[data-testid="prop-check-field"]')?.scrollIntoView({ block: 'center' });
+    }
+  });
 }
 
 defineExpose({ focusDiagnostic });
@@ -456,17 +595,169 @@ function setOptionalFormat(target: { format?: FieldFormatOptions }, patch: Parti
 // ───────────── 页面 / 页眉页脚 ─────────────
 
 type BandName = 'header' | 'footer';
+type BandSideKey = 'leftText' | 'centerText' | 'rightText';
 
-function editBand(band: BandName, side: 'leftText' | 'rightText', value: string): void {
+const BAND_SIDES: Array<{ key: BandSideKey; short: 'left' | 'center' | 'right'; label: string }> = [
+  { key: 'leftText', short: 'left', label: '左侧' },
+  { key: 'centerText', short: 'center', label: '中间' },
+  { key: 'rightText', short: 'right', label: '右侧' },
+];
+const BAND_SIDE_SHORT: Record<BandSideKey, 'left' | 'center' | 'right'> = {
+  leftText: 'left',
+  centerText: 'center',
+  rightText: 'right',
+};
+const BAND_SIDE_LABEL: Record<BandSideKey, string> = {
+  leftText: '左侧',
+  centerText: '中间',
+  rightText: '右侧',
+};
+
+const activeHeaderSide = ref<BandSideKey>('leftText');
+const activeFooterSide = ref<BandSideKey>('leftText');
+const focusedBandTarget = ref<string | null>(null);
+const bandSelectionMap = ref<Record<string, { start: number; end: number }>>({});
+const headerInsertField = ref<string | null>(null);
+const footerInsertField = ref<string | null>(null);
+
+function applyBandTextToDraft(draft: ReportTemplate, band: BandName, side: BandSideKey, value: string): void {
+  const current = draft[band] ?? {};
+  const next = { ...current, [side]: value || undefined };
+  if (
+    !next.leftText &&
+    !next.centerText &&
+    !next.rightText &&
+    next.fontSizePt === undefined &&
+    next.heightMm === undefined
+  ) {
+    delete draft[band];
+  } else {
+    draft[band] = next;
+  }
+}
+
+function editBand(band: BandName, side: BandSideKey, value: string): void {
+  if (band === 'header') {
+    activeHeaderSide.value = side;
+  } else {
+    activeFooterSide.value = side;
+  }
   commit((draft) => {
-    const current = draft[band] ?? {};
-    const next = { ...current, [side]: value || undefined };
-    if (!next.leftText && !next.centerText && !next.rightText) {
-      delete draft[band];
-    } else {
-      draft[band] = next;
-    }
+    applyBandTextToDraft(draft, band, side, value);
   }, `band:${band}:${side}`);
+  bandSelectionMap.value = {
+    ...bandSelectionMap.value,
+    [`${band}:${side}`]: { start: value.length, end: value.length },
+  };
+}
+
+function editBandNumber(band: BandName, prop: 'fontSizePt' | 'heightMm', value: number | null): void {
+  if (value === null || !Number.isFinite(value)) {
+    return;
+  }
+  const clamped = prop === 'fontSizePt'
+    ? Math.max(5, Math.min(36, Number(value.toFixed(1))))
+    : Math.max(4, Math.min(80, Number(value.toFixed(1))));
+  commit((draft) => {
+    draft[band] = { ...(draft[band] ?? {}), [prop]: clamped };
+  }, `band:${band}:${prop}`);
+}
+
+function captureBandCursor(band: BandName, side: BandSideKey, event: Event): void {
+  if (band === 'header') {
+    activeHeaderSide.value = side;
+  } else {
+    activeFooterSide.value = side;
+  }
+  focusedBandTarget.value = `page-${band}:${BAND_SIDE_SHORT[side]}`;
+  const target = event.target;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    const start = target.selectionStart ?? target.value.length;
+    const end = target.selectionEnd ?? start;
+    bandSelectionMap.value = {
+      ...bandSelectionMap.value,
+      [`${band}:${side}`]: { start, end },
+    };
+  }
+}
+
+function focusBandEditor(band: BandName, side: BandSideKey): void {
+  selectedBlockId.value = null;
+  selectedColumnId.value = null;
+  if (band === 'header') {
+    activeHeaderSide.value = side;
+  } else {
+    activeFooterSide.value = side;
+  }
+  const short = BAND_SIDE_SHORT[side];
+  focusedBandTarget.value = `page-${band}:${short}`;
+  void nextTick(() => {
+    const el = rootEl.value?.querySelector<HTMLElement>(`[data-testid="prop-${band}-${short}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+    el?.focus();
+  });
+}
+
+function insertIntoBand(band: BandName, snippet: string): void {
+  if (props.readonly || !snippet) {
+    return;
+  }
+
+  const side = band === 'header' ? activeHeaderSide.value : activeFooterSide.value;
+  const short = BAND_SIDE_SHORT[side];
+  const current = props.template[band]?.[side] ?? '';
+  const liveInput = rootEl.value?.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+    `[data-testid="prop-${band}-${short}"]`,
+  );
+
+  let range = bandSelectionMap.value[`${band}:${side}`];
+  if (
+    liveInput &&
+    document.activeElement === liveInput &&
+    liveInput.selectionStart !== null &&
+    liveInput.selectionStart !== undefined
+  ) {
+    range = {
+      start: liveInput.selectionStart,
+      end: liveInput.selectionEnd ?? liveInput.selectionStart,
+    };
+  }
+
+  const start = range ? Math.max(0, Math.min(current.length, range.start)) : current.length;
+  const end = range ? Math.max(start, Math.min(current.length, range.end)) : current.length;
+  const nextValue = `${current.slice(0, start)}${snippet}${current.slice(end)}`;
+
+  commit((draft) => {
+    applyBandTextToDraft(draft, band, side, nextValue);
+  });
+
+  const nextPos = start + snippet.length;
+  bandSelectionMap.value = {
+    ...bandSelectionMap.value,
+    [`${band}:${side}`]: { start: nextPos, end: nextPos },
+  };
+
+  void nextTick(() => {
+    const input = rootEl.value?.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+      `[data-testid="prop-${band}-${short}"]`,
+    );
+    if (input) {
+      input.focus();
+      input.setSelectionRange(nextPos, nextPos);
+    }
+  });
+}
+
+function onInsertBandField(band: BandName, fieldKey: string | null): void {
+  if (!fieldKey) {
+    return;
+  }
+  if (band === 'header') {
+    headerInsertField.value = null;
+  } else {
+    footerInsertField.value = null;
+  }
+  insertIntoBand(band, `{{${fieldKey}}}`);
 }
 
 function fillPageNumber(band: BandName): void {
@@ -673,8 +964,9 @@ function removeGridItem(itemId: string): void {
 function addSlot(): void {
   const sig = selSignature.value;
   if (sig) {
+    const defaultPlacement: SignatureSlotPlacement = sig.layoutMode === 'splitColumns' ? 'left' : 'auto';
     editBlock(sig.blockId, 'signatureGrid', (s) => {
-      s.slots.push({ slotId: newId('sig'), roleTitle: '新签字格', minHeightMm: 24 });
+      s.slots.push({ slotId: newId('sig'), roleTitle: '新签字格', minHeightMm: 24, placement: defaultPlacement });
     });
   }
 }
@@ -686,6 +978,99 @@ function removeSlot(slotId: string): void {
       s.slots = s.slots.filter((slot) => slot.slotId !== slotId);
     });
   }
+}
+
+function slotBindingMode(slot: SignatureSlot): 'single' | 'collection' {
+  if (slot.entriesFieldKey) {
+    return 'collection';
+  }
+  if (slot.nameFieldKey || slot.dateFieldKey) {
+    return 'single';
+  }
+  return slotBindingModeDraft.value[slot.slotId] ?? 'single';
+}
+
+function setSignatureSlotMode(slotId: string, mode: 'single' | 'collection'): void {
+  slotBindingModeDraft.value = { ...slotBindingModeDraft.value, [slotId]: mode };
+  editBlock(selSignature.value?.blockId, 'signatureGrid', (b) => {
+    const target = b.slots.find((x) => x.slotId === slotId);
+    if (!target) {
+      return;
+    }
+
+    if (mode === 'collection') {
+      delete target.nameFieldKey;
+      delete target.dateFieldKey;
+    } else {
+      delete target.entriesFieldKey;
+      delete target.entryNameField;
+      delete target.entryDepartmentField;
+      delete target.entryDateField;
+    }
+  });
+}
+
+function signatureCollectionFieldOptions() {
+  const fields = scopedCollectionFields.value.length > 0 ? scopedCollectionFields.value : collectionFields.value;
+  return [
+    { label: '（未选择集合）', value: '' },
+    ...fields.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
+  ];
+}
+
+function signatureEntrySubFieldOptions(slot: SignatureSlot, emptyLabel?: string) {
+  const collections = scopedCollectionFields.value.length > 0 ? scopedCollectionFields.value : collectionFields.value;
+  const dataset = collections.find((f) => f.fieldKey === slot.entriesFieldKey);
+  const children = (dataset?.children ?? []).filter((c) => c.dataType !== 'collection');
+  const options = children.map((c) => ({ label: `${c.label}（${c.fieldKey}）`, value: c.fieldKey }));
+  return emptyLabel ? [{ label: emptyLabel, value: '' }, ...options] : options;
+}
+
+function updateSlotEntriesField(slotId: string, fieldKey: string): void {
+  const collections = scopedCollectionFields.value.length > 0 ? scopedCollectionFields.value : collectionFields.value;
+  const dataset = collections.find((f) => f.fieldKey === fieldKey);
+  const childKeys = new Set((dataset?.children ?? []).map((c) => c.fieldKey));
+
+  editBlock(selSignature.value?.blockId, 'signatureGrid', (b) => {
+    const target = b.slots.find((x) => x.slotId === slotId);
+    if (!target) {
+      return;
+    }
+
+    delete target.nameFieldKey;
+    delete target.dateFieldKey;
+    if (!fieldKey) {
+      delete target.entriesFieldKey;
+      return;
+    }
+
+    target.entriesFieldKey = fieldKey;
+    if (!target.entryNameField && childKeys.has('name')) {
+      target.entryNameField = 'name';
+    }
+    if (!target.entryDepartmentField && childKeys.has('department')) {
+      target.entryDepartmentField = 'department';
+    }
+    if (!target.entryDateField && childKeys.has('date')) {
+      target.entryDateField = 'date';
+    }
+  });
+}
+
+function splitTopSlots(b: SignatureGridBlock): SignatureSlot[] {
+  return b.slots.filter((s) => s.placement === 'top');
+}
+
+function splitLeftSlots(b: SignatureGridBlock): SignatureSlot[] {
+  return b.slots.filter((s) => !s.placement || s.placement === 'auto' || s.placement === 'left');
+}
+
+function splitRightSlots(b: SignatureGridBlock): SignatureSlot[] {
+  return b.slots.filter((s) => s.placement === 'right');
+}
+
+function slotCanvasSummary(slot: SignatureSlot): string {
+  return slot.entriesFieldKey ? `${slot.roleTitle} · 多人(${slot.entriesFieldKey})` : slot.roleTitle;
 }
 
 function addCheckOption(): void {
@@ -723,7 +1108,7 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
 </script>
 
 <template>
-  <section class="tenon-designer" :class="`is-${viewMode}`" data-testid="tenon-designer">
+  <section ref="rootEl" class="tenon-designer" :class="`is-${viewMode}`" data-testid="tenon-designer">
     <header class="tenon-designer__toolbar" data-testid="designer-toolbar">
       <div class="tenon-designer__tb-left">
         <slot name="toolbar-left" />
@@ -739,8 +1124,21 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
         >
           草稿 r{{ revision }}
         </NTag>
+        <NTag
+          v-if="bindingMode"
+          size="small"
+          :type="bindingMode === 'strict' ? 'warning' : 'default'"
+          :bordered="false"
+          data-testid="designer-binding-mode"
+          :data-mode="bindingMode"
+        >
+          {{ bindingMode === 'strict' ? '校验：严格模式' : '校验：兼容模式' }}
+        </NTag>
         <NTag v-if="errorCount > 0" size="small" type="error" :bordered="false" data-testid="designer-diag-count">
           {{ errorCount }} 项问题
+        </NTag>
+        <NTag v-if="warningCount > 0" size="small" type="warning" :bordered="false" data-testid="designer-warn-count">
+          {{ warningCount }} 项提示
         </NTag>
       </div>
 
@@ -969,7 +1367,10 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
             <button
               type="button"
               class="tree-item"
-              :class="{ active: selectedBlockId === null }"
+              :class="{
+                active: selectedBlockId === null,
+                error: errorBlockIds.has('page-header') || errorBlockIds.has('page-footer'),
+              }"
               data-testid="tree-page"
               @click="selectPage"
             >
@@ -1036,9 +1437,30 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
           @drop="onCanvasDrop"
           @click.self="selectPage"
         >
-          <div v-if="template.header" class="band band-header" data-testid="canvas-header">
-            <span>{{ template.header.leftText }}</span>
-            <span>{{ template.header.rightText }}</span>
+          <div
+            v-if="template.header"
+            class="band band-header"
+            :class="{
+              'has-error': errorBlockIds.has('page-header'),
+              'has-warning': !errorBlockIds.has('page-header') && warningBlockIds.has('page-header'),
+            }"
+            data-testid="canvas-header"
+          >
+            <span
+              class="band-cell band-cell--left"
+              :class="{ 'has-error': errorColumnKeys.has('page-header:left') }"
+              @click.stop="focusBandEditor('header', 'leftText')"
+            >{{ template.header.leftText }}</span>
+            <span
+              class="band-cell band-cell--center"
+              :class="{ 'has-error': errorColumnKeys.has('page-header:center') }"
+              @click.stop="focusBandEditor('header', 'centerText')"
+            >{{ template.header.centerText }}</span>
+            <span
+              class="band-cell band-cell--right"
+              :class="{ 'has-error': errorColumnKeys.has('page-header:right') }"
+              @click.stop="focusBandEditor('header', 'rightText')"
+            >{{ template.header.rightText }}</span>
           </div>
 
           <div v-if="template.blocks.length === 0" class="canvas-empty" data-testid="canvas-empty">
@@ -1049,7 +1471,11 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
             v-for="(b, bIdx) in template.blocks"
             :key="b.blockId"
             class="block"
-            :class="{ selected: selectedBlockId === b.blockId, 'has-error': errorBlockIds.has(b.blockId) }"
+            :class="{
+              selected: selectedBlockId === b.blockId,
+              'has-error': errorBlockIds.has(b.blockId),
+              'has-warning': !errorBlockIds.has(b.blockId) && warningBlockIds.has(b.blockId),
+            }"
             :data-testid="`canvas-block-${b.blockId}`"
             :data-kind="b.kind"
             @click.stop="selectBlock(b.blockId)"
@@ -1132,8 +1558,25 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               </div>
             </template>
             <template v-else-if="b.kind === 'signatureGrid'">
-              <div class="grid" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.columns)}, 1fr)` }">
-                <span v-for="s in b.slots" :key="s.slotId" class="slot">{{ s.roleTitle }}</span>
+              <div v-if="b.headerTextTemplate" class="sig-header-note">{{ b.headerTextTemplate }}</div>
+              <div v-if="b.layoutMode === 'splitColumns'" class="sig-split">
+                <div v-if="splitTopSlots(b).length > 0" class="sig-top-row">
+                  <span v-for="s in splitTopSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
+                </div>
+                <div
+                  class="sig-columns"
+                  :style="{ gridTemplateColumns: `${b.leftColumnWeight ?? 1}fr ${b.rightColumnWeight ?? 1}fr` }"
+                >
+                  <div class="sig-col-group" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.leftColumns ?? 1)}, 1fr)` }">
+                    <span v-for="s in splitLeftSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
+                  </div>
+                  <div class="sig-col-group" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.rightColumns ?? 1)}, 1fr)` }">
+                    <span v-for="s in splitRightSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="grid" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.columns)}, 1fr)` }">
+                <span v-for="s in b.slots" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
               </div>
             </template>
             <template v-else-if="b.kind === 'image'">
@@ -1157,7 +1600,11 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   v-for="child in b.children"
                   :key="child.blockId"
                   class="block child-block"
-                  :class="{ selected: selectedBlockId === child.blockId, 'has-error': errorBlockIds.has(child.blockId) }"
+                  :class="{
+                    selected: selectedBlockId === child.blockId,
+                    'has-error': errorBlockIds.has(child.blockId),
+                    'has-warning': !errorBlockIds.has(child.blockId) && warningBlockIds.has(child.blockId),
+                  }"
                   :data-testid="`canvas-block-${child.blockId}`"
                   :data-kind="child.kind"
                   @click.stop="selectBlock(child.blockId)"
@@ -1198,9 +1645,30 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
             </template>
           </div>
 
-          <div v-if="template.footer" class="band band-footer" data-testid="canvas-footer">
-            <span>{{ template.footer.leftText }}</span>
-            <span>{{ template.footer.rightText }}</span>
+          <div
+            v-if="template.footer"
+            class="band band-footer"
+            :class="{
+              'has-error': errorBlockIds.has('page-footer'),
+              'has-warning': !errorBlockIds.has('page-footer') && warningBlockIds.has('page-footer'),
+            }"
+            data-testid="canvas-footer"
+          >
+            <span
+              class="band-cell band-cell--left"
+              :class="{ 'has-error': errorColumnKeys.has('page-footer:left') }"
+              @click.stop="focusBandEditor('footer', 'leftText')"
+            >{{ template.footer.leftText }}</span>
+            <span
+              class="band-cell band-cell--center"
+              :class="{ 'has-error': errorColumnKeys.has('page-footer:center') }"
+              @click.stop="focusBandEditor('footer', 'centerText')"
+            >{{ template.footer.centerText }}</span>
+            <span
+              class="band-cell band-cell--right"
+              :class="{ 'has-error': errorColumnKeys.has('page-footer:right') }"
+              @click.stop="focusBandEditor('footer', 'rightText')"
+            >{{ template.footer.rightText }}</span>
           </div>
         </div>
       </main>
@@ -1255,55 +1723,188 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               </div>
             </div>
 
-            <div class="prop-section">
-              <div class="prop-section__title">页眉与页脚</div>
-              <div class="prop-field">
-                <span class="prop-label">页眉左侧</span>
+            <div
+              class="prop-section"
+              :class="{ 'has-error': errorBlockIds.has('page-header') }"
+              data-testid="prop-section-header"
+            >
+              <div class="prop-section__head-row">
+                <div class="prop-section__title">页眉设置</div>
+                <span class="band-active-hint" data-testid="header-active-target">
+                  当前区域：{{ BAND_SIDE_LABEL[activeHeaderSide] }}
+                </span>
+              </div>
+              <div class="prop-grid-2">
+                <div class="prop-field">
+                  <span class="prop-label">字号 (pt)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="5"
+                    :max="36"
+                    :step="0.5"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-header-fontsize')"
+                    :value="template.header?.fontSizePt ?? 8.5"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBandNumber('header', 'fontSizePt', v)"
+                  />
+                </div>
+                <div class="prop-field">
+                  <span class="prop-label">区域高度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="4"
+                    :max="80"
+                    :step="0.5"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-header-height')"
+                    :value="template.header?.heightMm ?? 8"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBandNumber('header', 'heightMm', v)"
+                  />
+                </div>
+              </div>
+              <div class="band-insert-bar">
+                <NSelect
+                  size="small"
+                  data-testid="prop-header-insert-field"
+                  :virtual-scroll="false"
+                  :value="headerInsertField"
+                  :options="rootScalarFieldOptions"
+                  placeholder="在当前位置插入字段..."
+                  :disabled="readonly || rootScalarFieldOptions.length === 0"
+                  @update:value="(v: string | null) => onInsertBandField('header', v)"
+                />
+                <div class="band-insert-vars">
+                  <NButton size="tiny" secondary data-testid="prop-header-insert-page" :disabled="readonly" @click="insertIntoBand('header', '{page}')">
+                    + 页码 {page}
+                  </NButton>
+                  <NButton size="tiny" secondary data-testid="prop-header-insert-total" :disabled="readonly" @click="insertIntoBand('header', '{totalPages}')">
+                    + 总页数 {totalPages}
+                  </NButton>
+                  <NButton size="tiny" secondary data-testid="prop-header-fill" :disabled="readonly" @click="fillPageNumber('header')">
+                    插入页码
+                  </NButton>
+                </div>
+              </div>
+              <div
+                v-for="side in BAND_SIDES"
+                :key="`header-${side.key}`"
+                class="prop-field band-region-field"
+                :class="{
+                  'is-focused-region': focusedBandTarget === `page-header:${side.short}`,
+                  'has-error': errorColumnKeys.has(`page-header:${side.short}`),
+                  'has-warning': !errorColumnKeys.has(`page-header:${side.short}`) && warningColumnKeys.has(`page-header:${side.short}`),
+                }"
+                :data-testid="`band-field-page-header-${side.short}`"
+                @focusin="captureBandCursor('header', side.key, $event)"
+                @keyup="captureBandCursor('header', side.key, $event)"
+                @mouseup="captureBandCursor('header', side.key, $event)"
+              >
+                <span class="prop-label">页眉{{ side.label }}</span>
                 <NInput
                   size="small"
-                  :input-props="testIdProps('prop-header-left')"
-                  :value="template.header?.leftText ?? ''"
+                  type="textarea"
+                  :autosize="{ minRows: 1, maxRows: 4 }"
+                  :input-props="testIdProps(`prop-header-${side.short}`)"
+                  :value="template.header?.[side.key] ?? ''"
+                  placeholder="可输入静态文字、换行，或插入 {{字段}} 与 {page}"
                   :disabled="readonly"
-                  @update:value="(v: string) => editBand('header', 'leftText', v)"
+                  @update:value="(v: string) => editBand('header', side.key, v)"
                 />
               </div>
-              <div class="prop-field">
-                <span class="prop-label">页眉右侧</span>
+            </div>
+
+            <div
+              class="prop-section"
+              :class="{ 'has-error': errorBlockIds.has('page-footer') }"
+              data-testid="prop-section-footer"
+            >
+              <div class="prop-section__head-row">
+                <div class="prop-section__title">页脚设置</div>
+                <span class="band-active-hint" data-testid="footer-active-target">
+                  当前区域：{{ BAND_SIDE_LABEL[activeFooterSide] }}
+                </span>
+              </div>
+              <div class="prop-grid-2">
+                <div class="prop-field">
+                  <span class="prop-label">字号 (pt)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="5"
+                    :max="36"
+                    :step="0.5"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-footer-fontsize')"
+                    :value="template.footer?.fontSizePt ?? 8.5"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBandNumber('footer', 'fontSizePt', v)"
+                  />
+                </div>
+                <div class="prop-field">
+                  <span class="prop-label">区域高度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="4"
+                    :max="80"
+                    :step="0.5"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-footer-height')"
+                    :value="template.footer?.heightMm ?? 8"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBandNumber('footer', 'heightMm', v)"
+                  />
+                </div>
+              </div>
+              <div class="band-insert-bar">
+                <NSelect
+                  size="small"
+                  data-testid="prop-footer-insert-field"
+                  :virtual-scroll="false"
+                  :value="footerInsertField"
+                  :options="rootScalarFieldOptions"
+                  placeholder="在当前位置插入字段..."
+                  :disabled="readonly || rootScalarFieldOptions.length === 0"
+                  @update:value="(v: string | null) => onInsertBandField('footer', v)"
+                />
+                <div class="band-insert-vars">
+                  <NButton size="tiny" secondary data-testid="prop-footer-insert-page" :disabled="readonly" @click="insertIntoBand('footer', '{page}')">
+                    + 页码 {page}
+                  </NButton>
+                  <NButton size="tiny" secondary data-testid="prop-footer-insert-total" :disabled="readonly" @click="insertIntoBand('footer', '{totalPages}')">
+                    + 总页数 {totalPages}
+                  </NButton>
+                  <NButton size="tiny" secondary data-testid="prop-footer-fill" :disabled="readonly" @click="fillPageNumber('footer')">
+                    插入页码
+                  </NButton>
+                </div>
+              </div>
+              <div
+                v-for="side in BAND_SIDES"
+                :key="`footer-${side.key}`"
+                class="prop-field band-region-field"
+                :class="{
+                  'is-focused-region': focusedBandTarget === `page-footer:${side.short}`,
+                  'has-error': errorColumnKeys.has(`page-footer:${side.short}`),
+                  'has-warning': !errorColumnKeys.has(`page-footer:${side.short}`) && warningColumnKeys.has(`page-footer:${side.short}`),
+                }"
+                :data-testid="`band-field-page-footer-${side.short}`"
+                @focusin="captureBandCursor('footer', side.key, $event)"
+                @keyup="captureBandCursor('footer', side.key, $event)"
+                @mouseup="captureBandCursor('footer', side.key, $event)"
+              >
+                <span class="prop-label">页脚{{ side.label }}</span>
                 <NInput
                   size="small"
-                  :input-props="testIdProps('prop-header-right')"
-                  :value="template.header?.rightText ?? ''"
+                  type="textarea"
+                  :autosize="{ minRows: 1, maxRows: 4 }"
+                  :input-props="testIdProps(`prop-footer-${side.short}`)"
+                  :value="template.footer?.[side.key] ?? ''"
+                  placeholder="可输入静态文字、换行，或插入 {{字段}} 与 {page}"
                   :disabled="readonly"
-                  @update:value="(v: string) => editBand('header', 'rightText', v)"
+                  @update:value="(v: string) => editBand('footer', side.key, v)"
                 />
               </div>
-              <NButton size="tiny" secondary block data-testid="prop-header-fill" :disabled="readonly" @click="fillPageNumber('header')">
-                插入页码
-              </NButton>
-              <NDivider style="margin: 6px 0" />
-              <div class="prop-field">
-                <span class="prop-label">页脚左侧</span>
-                <NInput
-                  size="small"
-                  :input-props="testIdProps('prop-footer-left')"
-                  :value="template.footer?.leftText ?? ''"
-                  :disabled="readonly"
-                  @update:value="(v: string) => editBand('footer', 'leftText', v)"
-                />
-              </div>
-              <div class="prop-field">
-                <span class="prop-label">页脚右侧</span>
-                <NInput
-                  size="small"
-                  :input-props="testIdProps('prop-footer-right')"
-                  :value="template.footer?.rightText ?? ''"
-                  :disabled="readonly"
-                  @update:value="(v: string) => editBand('footer', 'rightText', v)"
-                />
-              </div>
-              <NButton size="tiny" secondary block data-testid="prop-footer-fill" :disabled="readonly" @click="fillPageNumber('footer')">
-                插入页码
-              </NButton>
             </div>
           </template>
 
@@ -1744,6 +2345,18 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
             <div v-if="selSignature" class="prop-section">
               <div class="prop-section__title">签字区配置</div>
               <div class="prop-field">
+                <span class="prop-label">布局模式</span>
+                <NSelect
+                  size="small"
+                  data-testid="prop-sig-layout-mode"
+                  :data-value="selSignature.layoutMode ?? 'grid'"
+                  :value="selSignature.layoutMode ?? 'grid'"
+                  :options="signatureLayoutModeOptions"
+                  :disabled="readonly"
+                  @update:value="(v: SignatureLayoutMode) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { b.layoutMode = v; if (v === 'splitColumns') { b.leftColumnWeight ??= 6; b.rightColumnWeight ??= 4; b.leftColumns ??= 1; b.rightColumns ??= 1; } })"
+                />
+              </div>
+              <div v-if="(selSignature.layoutMode ?? 'grid') === 'grid'" class="prop-field">
                 <span class="prop-label">列数</span>
                 <NInputNumber
                   size="small"
@@ -1753,6 +2366,73 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   :value="selSignature.columns"
                   :disabled="readonly"
                   @update:value="(v: number | null) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v !== null) b.columns = Math.max(1, Math.trunc(v)); }, 'columns')"
+                />
+              </div>
+              <template v-else>
+                <div class="prop-grid-2">
+                  <div class="prop-field">
+                    <span class="prop-label">左栏宽权重</span>
+                    <NInputNumber
+                      size="small"
+                      :min="1"
+                      :step="1"
+                      :input-props="testIdProps('prop-sig-left-weight')"
+                      :value="selSignature.leftColumnWeight ?? 1"
+                      :disabled="readonly"
+                      @update:value="(v: number | null) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v !== null) b.leftColumnWeight = Math.max(1, v); }, 'leftWeight')"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">右栏宽权重</span>
+                    <NInputNumber
+                      size="small"
+                      :min="1"
+                      :step="1"
+                      :input-props="testIdProps('prop-sig-right-weight')"
+                      :value="selSignature.rightColumnWeight ?? 1"
+                      :disabled="readonly"
+                      @update:value="(v: number | null) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v !== null) b.rightColumnWeight = Math.max(1, v); }, 'rightWeight')"
+                    />
+                  </div>
+                </div>
+                <div class="prop-grid-2">
+                  <div class="prop-field">
+                    <span class="prop-label">左栏列数</span>
+                    <NInputNumber
+                      size="small"
+                      :min="1"
+                      :max="4"
+                      :input-props="testIdProps('prop-sig-left-cols')"
+                      :value="selSignature.leftColumns ?? 1"
+                      :disabled="readonly"
+                      @update:value="(v: number | null) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v !== null) b.leftColumns = Math.max(1, Math.trunc(v)); }, 'leftCols')"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">右栏列数</span>
+                    <NInputNumber
+                      size="small"
+                      :min="1"
+                      :max="4"
+                      :input-props="testIdProps('prop-sig-right-cols')"
+                      :value="selSignature.rightColumns ?? 1"
+                      :disabled="readonly"
+                      @update:value="(v: number | null) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v !== null) b.rightColumns = Math.max(1, Math.trunc(v)); }, 'rightCols')"
+                    />
+                  </div>
+                </div>
+              </template>
+              <div class="prop-field">
+                <span class="prop-label">顶部签署声明（可选）</span>
+                <NInput
+                  size="small"
+                  type="textarea"
+                  :autosize="{ minRows: 2, maxRows: 4 }"
+                  :input-props="testIdProps('prop-sig-header-text')"
+                  :value="selSignature.headerTextTemplate ?? ''"
+                  placeholder="可选声明，支持 {{字段标识}} 插值"
+                  :disabled="readonly"
+                  @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { if (v) b.headerTextTemplate = v; else delete b.headerTextTemplate; }, 'sigHeader')"
                 />
               </div>
               <div class="prop-field">
@@ -1772,29 +2452,117 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   <span class="prop-label">角色名称</span>
                   <NInput
                     size="small"
+                    :input-props="testIdProps(`slot-${slot.slotId}-role`)"
                     :value="slot.roleTitle"
                     :disabled="readonly"
                     @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) s.roleTitle = v; }, `${slot.slotId}:role`)"
                   />
                 </div>
-                <div class="prop-field">
-                  <span class="prop-label">姓名字段</span>
+                <div v-if="selSignature.layoutMode === 'splitColumns'" class="prop-field">
+                  <span class="prop-label">所在区域</span>
                   <NSelect
                     size="small"
-                    :value="slot.nameFieldKey ?? ''"
-                    :options="scalarFieldOptionalOptions"
+                    :data-testid="`slot-${slot.slotId}-placement`"
+                    :data-value="slot.placement ?? 'auto'"
+                    :value="slot.placement ?? 'auto'"
+                    :options="signaturePlacementOptions"
                     :disabled="readonly"
-                    @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.nameFieldKey = v; else delete s.nameFieldKey; } })"
+                    @update:value="(v: SignatureSlotPlacement) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) s.placement = v; })"
                   />
                 </div>
                 <div class="prop-field">
-                  <span class="prop-label">日期字段</span>
+                  <span class="prop-label">绑定方式</span>
                   <NSelect
                     size="small"
-                    :value="slot.dateFieldKey ?? ''"
-                    :options="scalarFieldOptionalOptions"
+                    :data-testid="`slot-${slot.slotId}-mode`"
+                    :data-value="slotBindingMode(slot)"
+                    :value="slotBindingMode(slot)"
+                    :options="signatureBindingModeOptions"
                     :disabled="readonly"
-                    @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.dateFieldKey = v; else delete s.dateFieldKey; } })"
+                    @update:value="(v: 'single' | 'collection') => setSignatureSlotMode(slot.slotId, v)"
+                  />
+                </div>
+                <template v-if="slotBindingMode(slot) === 'collection'">
+                  <div class="prop-field">
+                    <span class="prop-label">记录集合字段</span>
+                    <NSelect
+                      size="small"
+                      :data-testid="`slot-${slot.slotId}-entries-field`"
+                      :data-value="slot.entriesFieldKey ?? ''"
+                      :value="slot.entriesFieldKey ?? ''"
+                      :options="signatureCollectionFieldOptions()"
+                      :disabled="readonly"
+                      @update:value="(v: string) => updateSlotEntriesField(slot.slotId, v)"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">姓名子字段</span>
+                    <NSelect
+                      size="small"
+                      :data-testid="`slot-${slot.slotId}-entry-name`"
+                      :data-value="slot.entryNameField ?? 'name'"
+                      :value="slot.entryNameField ?? 'name'"
+                      :options="signatureEntrySubFieldOptions(slot)"
+                      :disabled="readonly"
+                      @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) s.entryNameField = v; })"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">部门子字段（可选）</span>
+                    <NSelect
+                      size="small"
+                      :data-testid="`slot-${slot.slotId}-entry-dept`"
+                      :data-value="slot.entryDepartmentField ?? ''"
+                      :value="slot.entryDepartmentField ?? ''"
+                      :options="signatureEntrySubFieldOptions(slot, '（不显示部门）')"
+                      :disabled="readonly"
+                      @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.entryDepartmentField = v; else delete s.entryDepartmentField; } })"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">日期子字段</span>
+                    <NSelect
+                      size="small"
+                      :data-testid="`slot-${slot.slotId}-entry-date`"
+                      :data-value="slot.entryDateField ?? 'date'"
+                      :value="slot.entryDateField ?? 'date'"
+                      :options="signatureEntrySubFieldOptions(slot)"
+                      :disabled="readonly"
+                      @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) s.entryDateField = v; })"
+                    />
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="prop-field">
+                    <span class="prop-label">姓名字段</span>
+                    <NSelect
+                      size="small"
+                      :value="slot.nameFieldKey ?? ''"
+                      :options="scalarFieldOptionalOptions"
+                      :disabled="readonly"
+                      @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.nameFieldKey = v; else delete s.nameFieldKey; } })"
+                    />
+                  </div>
+                  <div class="prop-field">
+                    <span class="prop-label">日期字段</span>
+                    <NSelect
+                      size="small"
+                      :value="slot.dateFieldKey ?? ''"
+                      :options="scalarFieldOptionalOptions"
+                      :disabled="readonly"
+                      @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.dateFieldKey = v; else delete s.dateFieldKey; } })"
+                    />
+                  </div>
+                </template>
+                <div class="prop-field">
+                  <span class="prop-label">留白提示（可选）</span>
+                  <NInput
+                    size="small"
+                    :input-props="testIdProps(`slot-${slot.slotId}-blank-hint`)"
+                    :value="slot.blankHint ?? ''"
+                    placeholder="无签署记录或留白时显示"
+                    :disabled="readonly"
+                    @update:value="(v: string) => editBlock(selSignature?.blockId, 'signatureGrid', (b) => { const s = b.slots.find((x) => x.slotId === slot.slotId); if (s) { if (v) s.blankHint = v; else delete s.blankHint; } }, `${slot.slotId}:hint`)"
                   />
                 </div>
                 <div class="prop-field">
@@ -2377,11 +3145,63 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   min-height: 560px;
 }
 .band {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 4px 2px;
+  border-radius: 4px;
   color: #64748b;
   font-size: 11px;
+}
+.band-cell {
+  min-height: 16px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+}
+.band-cell:hover {
+  background: #f1f5f9;
+  color: #1e293b;
+}
+.band-cell--left {
+  text-align: left;
+}
+.band-cell--center {
+  text-align: center;
+}
+.band-cell--right {
+  text-align: right;
+}
+.prop-section__head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.band-active-hint {
+  color: #64748b;
+  font-size: 11px;
+}
+.band-insert-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.band-insert-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.band-region-field {
+  padding: 4px;
+  margin: -4px;
+  border-radius: 5px;
+}
+.band-region-field.is-focused-region {
+  background: #f8fafc;
 }
 .band-header {
   border-bottom: 1px dashed #e2e8f0;
@@ -2486,6 +3306,34 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   border-radius: 4px;
   color: #334155;
   background: #fcfdff;
+  font-size: 12px;
+}
+.sig-header-note {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+}
+.sig-split {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sig-top-row {
+  display: grid;
+  gap: 6px;
+}
+.sig-columns {
+  display: grid;
+  gap: 6px;
+}
+.sig-col-group {
+  display: grid;
+  gap: 6px;
+  align-content: start;
 }
 .table {
   border-radius: 4px;
@@ -2648,6 +3496,17 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   border: 1px solid #e2e8f0;
   border-radius: 7px;
   background: #fff;
+}
+.band-region-field.has-warning {
+  padding: 6px;
+  border: 1px solid #f59e0b;
+  border-radius: 6px;
+  background: #fffbeb;
+}
+.band.has-warning,
+.block.has-warning {
+  border-color: #f59e0b;
+  background: #fffbeb;
 }
 .sub-card__title {
   font-size: 11px;

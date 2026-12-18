@@ -443,14 +443,19 @@ onBeforeUnmount(() => {
             type="button"
             :class="['tenon-viewer__diag', `is-${d.severity}`]"
             data-testid="diag-item"
+            :data-severity="d.severity"
             :data-code="d.code"
             :data-block-id="d.blockId"
             :data-column-id="d.columnId"
+            :data-field-key="d.fieldKey"
             @click="selectDiagnostic(d)"
           >
             <NIcon :component="d.severity === 'error' ? AlertCircleOutline : WarningOutline" :size="15" />
             <strong class="tenon-viewer__diag-code">{{ d.code }}</strong>
             <span class="tenon-viewer__diag-msg">{{ d.message }}</span>
+            <span v-if="d.suggestion" class="tenon-viewer__diag-suggest" data-testid="diag-suggestion">
+              建议：{{ d.suggestion }}
+            </span>
             <small v-if="d.pageNumber" class="tenon-viewer__diag-page">第 {{ d.pageNumber }} 页</small>
           </button>
         </li>
@@ -637,12 +642,27 @@ onBeforeUnmount(() => {
 .tenon-viewer__diag.is-error:hover {
   background: #fee2e2;
 }
+.tenon-viewer__diag.is-warning {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.tenon-viewer__diag.is-warning:hover {
+  background: #fef3c7;
+}
 .tenon-viewer__diag-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
 .tenon-viewer__diag-msg {
   flex: 1;
+}
+.tenon-viewer__diag-suggest {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
 }
 .tenon-viewer__diag-page {
   color: #64748b;

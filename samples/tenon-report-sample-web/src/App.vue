@@ -20,8 +20,17 @@ import {
   ReceiptOutline,
   SettingsOutline,
 } from '@vicons/ionicons5';
-import { createRequestSequencer, type DataCatalog } from '@tenon-report/vue';
-import { ApiError, getCatalog, renameCatalogField, setCurrentRole, type DemoCatalogKey, type DemoRole } from '@/api';
+import { createRequestSequencer, type BindingMode, type DataCatalog } from '@tenon-report/vue';
+import {
+  ApiError,
+  getCatalog,
+  getHostBindingPolicy,
+  renameCatalogField,
+  setCurrentRole,
+  updateHostBindingPolicy,
+  type DemoCatalogKey,
+  type DemoRole,
+} from '@/api';
 import { tenonThemeOverrides } from '@/theme';
 import DesignerView from '@/views/DesignerView.vue';
 import InspectionView from '@/views/InspectionView.vue';
@@ -31,6 +40,7 @@ const view = ref<'designer' | 'order' | 'inspection'>('designer');
 const role = ref<DemoRole>('admin');
 const catalogKey = ref<DemoCatalogKey>('purchase-order');
 const catalog = ref<DataCatalog | null>(null);
+const previewBindingMode = ref<BindingMode>('compatible');
 const errorMessage = ref('');
 const infoMessage = ref('');
 const renameKey = ref('quantity');
@@ -49,6 +59,11 @@ const roleOptions = [
   { label: '模板设计员', value: 'template-editor' },
   { label: '业务操作员', value: 'business-user' },
   { label: '只读访客', value: 'guest' },
+];
+
+const previewPolicyOptions = [
+  { label: '预览校验：兼容', value: 'compatible' },
+  { label: '预览校验：严格', value: 'strict' },
 ];
 
 const renameOptions = computed(() => {
@@ -89,11 +104,12 @@ async function loadCatalog(): Promise<void> {
   }
 
   try {
-    const loaded = await getCatalog(catalogAtStart);
+    const [loaded, policy] = await Promise.all([getCatalog(catalogAtStart), getHostBindingPolicy()]);
     if (!catalogSequencer.isLatest(seq) || role.value !== roleAtStart || catalogKey.value !== catalogAtStart || !canEdit.value) {
       return;
     }
     catalog.value = loaded;
+    previewBindingMode.value = policy.designerPreviewMode;
     if (!renameOptions.value.some((o) => o.value === renameKey.value) && renameOptions.value[0]) {
       renameKey.value = renameOptions.value[0].value;
     }
@@ -101,6 +117,20 @@ async function loadCatalog(): Promise<void> {
     if (catalogSequencer.isLatest(seq) && role.value === roleAtStart && catalogKey.value === catalogAtStart && canEdit.value) {
       showError(error instanceof ApiError ? error.display : String(error));
     }
+  }
+}
+
+async function onChangePreviewPolicy(mode: BindingMode): Promise<void> {
+  if (role.value !== 'admin') {
+    return;
+  }
+
+  try {
+    const updated = await updateHostBindingPolicy(mode);
+    previewBindingMode.value = updated.designerPreviewMode;
+    showInfo(`服务端设计预览策略已切换为${updated.designerPreviewMode === 'strict' ? '严格模式' : '兼容模式'}（正式出件始终强制严格模式）`);
+  } catch (error) {
+    showError(error instanceof ApiError ? error.display : String(error));
   }
 }
 
@@ -215,6 +245,18 @@ onMounted(() => void loadCatalog());
               />
             </div>
 
+            <div v-if="role === 'admin' && view === 'designer'" class="header-control">
+              <NSelect
+                size="small"
+                class="header-select-catalog"
+                data-testid="host-preview-policy-select"
+                :data-value="previewBindingMode"
+                :value="previewBindingMode"
+                :options="previewPolicyOptions"
+                @update:value="(v: BindingMode) => onChangePreviewPolicy(v)"
+              />
+            </div>
+
             <div class="header-control">
               <NIcon :component="PersonOutline" :size="14" color="#64748B" />
               <NSelect
@@ -287,6 +329,7 @@ onMounted(() => void loadCatalog());
             :catalog="catalog"
             :catalog-key="catalogKey"
             :can-edit="canEdit"
+            :preview-binding-mode="previewBindingMode"
             @change-catalog="onChangeCatalog"
             @error="showError"
             @info="showInfo"

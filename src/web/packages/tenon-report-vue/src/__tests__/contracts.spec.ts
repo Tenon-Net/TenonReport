@@ -5,6 +5,7 @@ import {
   createCheckGroupBlock,
   createGroupFromCollection,
   createImageBlock,
+  createSplitSignatureGridBlock,
   findBlock,
   findBlockLocation,
   resolveScopedCatalogFields,
@@ -12,8 +13,12 @@ import {
 import {
   isReportTemplate,
   isViewerStateStale,
+  type BindingMode,
+  type BindingOptions,
   type DataCatalog,
+  type RenderDiagnostic,
   type ReportTemplate,
+  type SignatureGridBlock,
   type ViewerArtifactState,
 } from '../types';
 
@@ -125,5 +130,133 @@ describe('@tenon-report/vue contracts', () => {
     expect(undone?.blocks).toHaveLength(0);
     const redone = history.redo();
     expect(redone?.blocks).toHaveLength(3);
+  });
+
+  it('supports split-column composite signature block, multi-signer bindings, and legacy compatibility', () => {
+    const base = createBlankA4Template('tpl-sig', '组合签字测试');
+    const splitSig = createSplitSignatureGridBlock();
+    splitSig.slots[1] = {
+      ...splitSig.slots[1]!,
+      entriesFieldKey: 'reviewers',
+      entryNameField: 'name',
+      entryDepartmentField: 'department',
+      entryDateField: 'date',
+      blankHint: '暂无审批节点',
+    };
+
+    const history = new HistoryManager(base);
+    history.push({ ...base, blocks: [splitSig] });
+
+    const serialized = JSON.stringify(history.current);
+    const parsed = JSON.parse(serialized) as ReportTemplate;
+    expect(isReportTemplate(parsed)).toBe(true);
+    const restoredSig = parsed.blocks[0] as SignatureGridBlock;
+    expect(restoredSig.layoutMode).toBe('splitColumns');
+    expect(restoredSig.leftColumnWeight).toBe(6);
+    expect(restoredSig.rightColumnWeight).toBe(4);
+    expect(restoredSig.slots[0]?.placement).toBe('top');
+    expect(restoredSig.slots[1]?.entriesFieldKey).toBe('reviewers');
+    expect(restoredSig.slots[1]?.entryDepartmentField).toBe('department');
+
+    expect(history.undo()?.blocks).toHaveLength(0);
+    expect(history.redo()?.blocks).toHaveLength(1);
+
+    // 旧版仅含单人字段的 signatureGrid 可无字段缺失地读取
+    const legacyTemplateJson = JSON.stringify({
+      schemaVersion: '1.0',
+      templateKey: 'legacy-sig',
+      name: '旧版签字',
+      page: base.page,
+      blocks: [
+        {
+          kind: 'signatureGrid',
+          blockId: 'blk-sig-legacy',
+          label: '签字区',
+          columns: 2,
+          keepTogether: 'required',
+          slots: [{ slotId: 's1', roleTitle: '经办', nameFieldKey: 'handler', dateFieldKey: 'signDate', minHeightMm: 24 }],
+        },
+      ],
+    });
+    const legacyParsed = JSON.parse(legacyTemplateJson) as ReportTemplate;
+    expect(isReportTemplate(legacyParsed)).toBe(true);
+    expect((legacyParsed.blocks[0] as SignatureGridBlock).layoutMode).toBeUndefined();
+  });
+
+  it('supports dynamic business field placeholders and system page variables in header and footer with undo/redo', () => {
+    const base = createBlankA4Template('tpl-band', '动态页眉页脚模板');
+    const history = new HistoryManager(base);
+
+    const withHeader: ReportTemplate = {
+      ...base,
+      header: {
+        leftText: '{{companyName}}',
+        centerText: '{{reportTitle}}',
+        rightText: '文件编号：{{documentNo}}\n仓库：{{warehouseName}}',
+        fontSizePt: 8.5,
+        heightMm: 14,
+      },
+    };
+    history.push(withHeader);
+
+    const withFooter: ReportTemplate = {
+      ...withHeader,
+      footer: {
+        leftText: '{{classification}}',
+        centerText: '第 {page} 页，共 {totalPages} 页',
+        rightText: '版本：{{documentRevision}}',
+        fontSizePt: 8,
+        heightMm: 9,
+      },
+    };
+    history.push(withFooter);
+
+    const roundTripped = JSON.parse(JSON.stringify(history.current)) as ReportTemplate;
+    expect(isReportTemplate(roundTripped)).toBe(true);
+    expect(roundTripped.header?.leftText).toBe('{{companyName}}');
+    expect(roundTripped.header?.centerText).toBe('{{reportTitle}}');
+    expect(roundTripped.header?.rightText).toContain('{{documentNo}}');
+    expect(roundTripped.header?.heightMm).toBe(14);
+    expect(roundTripped.footer?.centerText).toBe('第 {page} 页，共 {totalPages} 页');
+    expect(roundTripped.footer?.rightText).toBe('版本：{{documentRevision}}');
+
+    const undoneOnce = history.undo();
+    expect(undoneOnce?.footer).toBeUndefined();
+    expect(undoneOnce?.header?.leftText).toBe('{{companyName}}');
+
+    const undoneTwice = history.undo();
+    expect(undoneTwice?.header).toBeUndefined();
+
+    const redone = history.redo();
+    expect(redone?.header?.rightText).toBe('文件编号：{{documentNo}}\n仓库：{{warehouseName}}');
+  });
+
+  it('supports binding mode options and diagnostic expression/suggestion metadata', () => {
+    const mode: BindingMode = 'strict';
+    const options: BindingOptions = { mode };
+    const undefinedDiag: RenderDiagnostic = {
+      severity: 'error',
+      code: 'UNDEFINED_FIELD',
+      stage: 'binding',
+      blockId: 'page-header',
+      columnId: 'right',
+      fieldKey: 'documentNo',
+      message: '页眉右侧：字段“documentNo”在当前数据上下文中不存在。',
+    };
+    const variableDiag: RenderDiagnostic = {
+      severity: 'warning',
+      code: 'INVALID_SCHEMA',
+      stage: 'schema',
+      blockId: 'page-footer',
+      columnId: 'center',
+      expression: '{totalPage}',
+      suggestion: '{totalPages}',
+      message: '页脚中间：未知系统变量 {totalPage}，您是否想使用 {totalPages}？',
+    };
+
+    expect(options.mode).toBe('strict');
+    expect(undefinedDiag.code).toBe('UNDEFINED_FIELD');
+    expect(variableDiag.expression).toBe('{totalPage}');
+    expect(variableDiag.suggestion).toBe('{totalPages}');
   });
 });

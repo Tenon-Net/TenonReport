@@ -93,6 +93,28 @@ export function createSignatureGridBlock(): SignatureGridBlock {
   };
 }
 
+export function createSplitSignatureGridBlock(): SignatureGridBlock {
+  return {
+    kind: 'signatureGrid',
+    blockId: newId('blk-sign'),
+    label: '组合签字区',
+    columns: 2,
+    keepTogether: 'required',
+    layoutMode: 'splitColumns',
+    headerTextTemplate: '签署声明：请核对文件内容无误后完成签署。',
+    leftColumnWeight: 6,
+    rightColumnWeight: 4,
+    leftColumns: 1,
+    rightColumns: 1,
+    slots: [
+      { slotId: newId('sig-top'), roleTitle: '核准人', placement: 'top', minHeightMm: 20 },
+      { slotId: newId('sig-l1'), roleTitle: '内部拟制', placement: 'left', minHeightMm: 18 },
+      { slotId: newId('sig-l2'), roleTitle: '内部审核', placement: 'left', minHeightMm: 18 },
+      { slotId: newId('sig-r1'), roleTitle: '协作方签署', placement: 'right', minHeightMm: 24 },
+    ],
+  };
+}
+
 export function createImageBlock(resourceKey = 'diagram-key'): ImageBlock {
   return {
     kind: 'image',

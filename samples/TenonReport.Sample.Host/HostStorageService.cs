@@ -86,6 +86,8 @@ public sealed record IdempotencyEntry(string PayloadHash, ArchiveRecord Record);
 
 public sealed record ArchiveResult(ArchiveRecord Record, bool Replayed);
 
+public sealed record HostBindingPolicy(BindingMode DesignerPreviewMode, BindingMode FormalRenderMode = BindingMode.Strict);
+
 /// <summary>
 /// 示例宿主的文件持久化：模板草稿（带 revision 乐观并发）、不可变发布版本、不可变制品与正式归档。
 /// 单进程内用锁串行化写入；多实例部署时应改用数据库唯一约束实现同样的原子性。
@@ -927,6 +929,33 @@ public sealed partial class HostStorageService
                 .Where(r => string.Equals(r.OrderId, orderId, StringComparison.Ordinal))
                 .OrderBy(r => r.ArchivedAt)
                 .ToList();
+        }
+    }
+
+    // ───────────── 宿主绑定校验策略（服务端受控） ─────────────
+
+    public HostBindingPolicy GetBindingPolicy()
+    {
+        lock (_gate)
+        {
+            var path = Path.Combine(_root, "binding-policy.json");
+            if (!File.Exists(path))
+            {
+                return new HostBindingPolicy(BindingMode.Compatible, BindingMode.Strict);
+            }
+
+            var stored = JsonSerializer.Deserialize<HostBindingPolicy>(File.ReadAllText(path), JsonOptions);
+            return new HostBindingPolicy(stored?.DesignerPreviewMode ?? BindingMode.Compatible, BindingMode.Strict);
+        }
+    }
+
+    public HostBindingPolicy SetDesignerPreviewBindingMode(BindingMode mode)
+    {
+        lock (_gate)
+        {
+            var updated = new HostBindingPolicy(mode, BindingMode.Strict);
+            WriteAtomic(Path.Combine(_root, "binding-policy.json"), JsonSerializer.Serialize(updated, JsonOptions));
+            return updated;
         }
     }
 

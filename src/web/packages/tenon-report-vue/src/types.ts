@@ -1,8 +1,24 @@
 export type PageOrientation = 'portrait' | 'landscape';
 export type TextAlign = 'left' | 'center' | 'right';
 export type KeepTogetherMode = 'auto' | 'required';
+export type SignatureLayoutMode = 'grid' | 'splitColumns';
+export type SignatureSlotPlacement = 'auto' | 'top' | 'left' | 'right';
 export type DiagnosticSeverity = 'warning' | 'error';
 export type RenderStage = 'schema' | 'binding' | 'shaping' | 'pagination' | 'rendering';
+export type BindingMode = 'compatible' | 'strict';
+
+export interface BindingOptions {
+  mode?: BindingMode;
+}
+
+export interface PageWatermarkOptions {
+  text: string;
+  fontSizePt?: number;
+  angleDegrees?: number;
+  opacity?: number;
+  colorHex?: string;
+  repeatTile?: boolean;
+}
 
 export type DiagnosticCode =
   | 'INVALID_SCHEMA'
@@ -11,7 +27,8 @@ export type DiagnosticCode =
   | 'MISSING_FONT_GLYPH'
   | 'BLOCK_OVERFLOW_PAGE'
   | 'RESOURCE_NOT_AUTHORIZED'
-  | 'FONT_NOT_REGISTERED';
+  | 'FONT_NOT_REGISTERED'
+  | 'UNDEFINED_FIELD';
 
 export interface FieldFormatOptions {
   decimals?: number;
@@ -113,13 +130,26 @@ export interface SignatureSlot {
   nameFieldKey?: string;
   dateFieldKey?: string;
   minHeightMm: number;
+  entriesFieldKey?: string;
+  entryNameField?: string;
+  entryDepartmentField?: string;
+  entryDateField?: string;
+  blankHint?: string;
+  placement?: SignatureSlotPlacement;
 }
 
 export interface SignatureGridBlock extends ReportBlockBase {
   kind: 'signatureGrid';
   columns: number;
+  fontSizePt?: number;
   keepTogether: KeepTogetherMode;
   slots: SignatureSlot[];
+  layoutMode?: SignatureLayoutMode;
+  headerTextTemplate?: string;
+  leftColumnWeight?: number;
+  rightColumnWeight?: number;
+  leftColumns?: number;
+  rightColumns?: number;
 }
 
 export interface ImageBlock extends ReportBlockBase {
@@ -191,7 +221,7 @@ export interface FieldDescriptor {
   label: string;
   dataType: FieldDataType;
   required: boolean;
-  nullable: boolean;
+  nullable?: boolean;
   unit?: string;
   decimals?: number;
   sampleValue?: string;
@@ -213,6 +243,8 @@ export interface RenderDiagnostic {
   fieldKey?: string;
   recordKey?: string;
   pageNumber?: number;
+  expression?: string;
+  suggestion?: string;
   message: string;
 }
 
