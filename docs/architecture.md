@@ -51,7 +51,7 @@ TenonReport/
 3. **字段目录解耦（`DataCatalog`）**：每个 `FieldDescriptor` 以稳定 `fieldKey` 绑定模板，中文 `label` 仅用于展示；更改显示名不破坏模板绑定。明细集合声明 `datasetKey` 及稳定记录键 `rowKeyField`，系统行号 `@rowNumber` 固定从 `1` 开始连续递增。
 
 ### 首版区块清单
-* `PageSettings`：纸张宽/高（mm，默认 A4 `210 × 297`）、方向（Portrait / Landscape）、四周边距（mm）、默认受控字体键 `fontKey`、页眉/页脚配置（支持 `{page}` 与 `{totalPages}` 页码占位）。
+* `PageSettings`：纸张宽/高（mm，默认 A4 `210 × 297`，静态校验受控范围 `20 ~ 2000 mm` 并核验扣除边距及页眉页脚后的最小有效内容区）、方向（Portrait / Landscape）、四周边距（mm，非负有限值）、默认受控字体键 `fontKey`、页眉/页脚配置（支持业务字段插值、`{page}` 与 `{totalPages}` 页码占位）。
 * 阶段 0 / 阶段 1 核心区块：
   * `title`（标题，支持字段插值、`keepWithNext` 防孤行）
   * `paragraph`（段落，支持字段插值、多行折行、`keepWithNext`）
@@ -62,6 +62,7 @@ TenonReport/
   * `image`（受控图片：仅通过宿主在 `RenderRequest.Resources` 中显式授权的资源键加载位图，未授权报 `RESOURCE_NOT_AUTHORIZED`，损坏位图报 `INVALID_SCHEMA`，宽/高越界报 `BLOCK_OVERFLOW_PAGE`）
   * `checkGroup`（矢量勾选组：支持单选字符串/布尔与多选字符串/数组，以双矩形矢量绘制复选框避免字形缺失，未声明选项值报 `FIELD_TYPE_MISMATCH`）
   * `group`（分组区块：绑定集合并建立嵌套词法作用域，支持分组头/尾、`@groupNumber`、防孤立分组头 `keepHeaderWithFirstChild`、续页重复分组头 `repeatHeaderOnPages` + `continuationSuffix` 与嵌套明细表跨页续排）
+  * `barcode`（受控矢量条码/二维码：支持 `code128` 与 `qrCode` 及 `L/M/Q/H` 容错级别，通过 `fieldKey` 单字符串字段或 `valueTemplate` 占位符模板二选一绑定，输出纯矢量矩形路径至 PDF；内置 ASCII/长度校验、静区控制与最小物理模块尺寸可读下限阻断 `BLOCK_OVERFLOW_PAGE`）
 
 ---
 
