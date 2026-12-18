@@ -19,6 +19,7 @@ import {
   ArrowRedoOutline,
   ArrowUndoOutline,
   ArrowUpOutline,
+  BarcodeOutline,
   CheckboxOutline,
   CloudUploadOutline,
   CopyOutline,
@@ -30,6 +31,7 @@ import {
   LayersOutline,
   ListOutline,
   PlayOutline,
+  QrCodeOutline,
   ReaderOutline,
   SaveOutline,
   SearchOutline,
@@ -37,22 +39,29 @@ import {
 } from '@vicons/ionicons5';
 import { HistoryManager } from '../history';
 import {
+  PAGE_SIZE_PRESETS,
   addScalarFieldToTemplate,
+  applyPageSizePreset,
+  createBarcodeBlock,
   createCheckGroupBlock,
   createColumnFromField,
   createFieldGridBlock,
   createGroupFromCollection,
   createImageBlock,
   createParagraphBlock,
+  createQrCodeBlock,
   createSignatureGridBlock,
   createTableFromCollection,
   createTitleBlock,
+  detectPageSizePresetKey,
   findBlockLocation,
   moveItem,
   newId,
   resolveScopedCatalogFields,
 } from '../templateOps';
 import type {
+  BarcodeBlock,
+  BarcodeSymbology,
   BindingMode,
   CheckGroupBlock,
   DataCatalog,
@@ -62,6 +71,7 @@ import type {
   GroupBlock,
   ImageBlock,
   ParagraphBlock,
+  QrErrorCorrectionLevel,
   RenderDiagnostic,
   ReportBlock,
   ReportTemplate,
@@ -124,6 +134,7 @@ const BLOCK_KIND_LABEL: Record<ReportBlock['kind'], string> = {
   image: '图片',
   checkGroup: '勾选组',
   group: '分组',
+  barcode: '条码',
 };
 
 const history = new HistoryManager<ReportTemplate>(props.template);
@@ -223,6 +234,7 @@ const selSignature = computed<SignatureGridBlock | null>(() =>
 const selImage = computed<ImageBlock | null>(() => (selectedBlock.value?.kind === 'image' ? selectedBlock.value : null));
 const selCheck = computed<CheckGroupBlock | null>(() => (selectedBlock.value?.kind === 'checkGroup' ? selectedBlock.value : null));
 const selGroup = computed<GroupBlock | null>(() => (selectedBlock.value?.kind === 'group' ? selectedBlock.value : null));
+const selBarcode = computed<BarcodeBlock | null>(() => (selectedBlock.value?.kind === 'barcode' ? selectedBlock.value : null));
 const selColumn = computed<TableColumn | null>(
   () => selTable.value?.columns.find((c) => c.columnId === selectedColumnId.value) ?? null,
 );
@@ -258,6 +270,41 @@ const orientationOptions = [
   { label: '纵向', value: 'portrait' },
   { label: '横向', value: 'landscape' },
 ];
+const pageSizePresetOptions = [
+  ...PAGE_SIZE_PRESETS.map((p) => ({ label: p.label, value: p.key })),
+  { label: '自定义尺寸', value: 'custom' },
+];
+const currentPagePresetKey = computed(() => detectPageSizePresetKey(props.template.page));
+const effectivePageWidthMm = computed(() =>
+  props.template.page.orientation === 'landscape' ? props.template.page.heightMm : props.template.page.widthMm,
+);
+const effectivePageHeightMm = computed(() =>
+  props.template.page.orientation === 'landscape' ? props.template.page.widthMm : props.template.page.heightMm,
+);
+const pageSizeBadgeLabel = computed(() => {
+  const preset = PAGE_SIZE_PRESETS.find((p) => p.key === currentPagePresetKey.value);
+  return preset ? preset.shortLabel : '自定义';
+});
+const paperCustomStyle = computed(() => {
+  if (currentPagePresetKey.value === 'a4') {
+    return undefined;
+  }
+  const pxPerMm = 2.95;
+  const maxW = Math.round(Math.max(240, Math.min(860, effectivePageWidthMm.value * pxPerMm)));
+  const minH = Math.round(Math.max(180, Math.min(1100, effectivePageHeightMm.value * pxPerMm)));
+  return { maxWidth: `${maxW}px`, minHeight: `${minH}px` };
+});
+const barcodeSymbologyOptions: Array<{ label: string; value: BarcodeSymbology }> = [
+  { label: 'Code 128 一维码', value: 'code128' },
+  { label: 'QR 二维码', value: 'qrCode' },
+];
+const qrEccOptions: Array<{ label: string; value: QrErrorCorrectionLevel }> = [
+  { label: 'L（7% 低容错）', value: 'l' },
+  { label: 'M（15% 标准）', value: 'm' },
+  { label: 'Q（25% 较高）', value: 'q' },
+  { label: 'H（30% 最高）', value: 'h' },
+];
+const firstStringFieldKey = computed(() => scalarFields.value.find((f) => f.dataType === 'string')?.fieldKey ?? '');
 const keepTogetherOptions = [
   { label: '整体保持同页', value: 'required' },
   { label: '允许分页', value: 'auto' },
@@ -283,6 +330,12 @@ const scopedScalarOptions = computed(() =>
 const scopedScalarOptionalOptions = computed(() => [
   { label: '（使用图片编码）', value: '' },
   ...scopedScalarOptions.value,
+]);
+const scopedBarcodeFieldOptionalOptions = computed(() => [
+  { label: '（使用内容模板）', value: '' },
+  ...scopedScalarFields.value
+    .filter((f) => f.dataType === 'string' || f.fieldKey === selBarcode.value?.fieldKey)
+    .map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
 ]);
 const scalarFieldOptionalOptions = computed(() => [
   { label: '（留空 / 仅文字）', value: '' },
@@ -426,6 +479,24 @@ function selectBlock(blockId: string, columnId: string | null = null): void {
 
 /** 供宿主在用户点击查看器诊断时调用：按稳定的 blockId / columnId 递归聚焦到对应控件（支持页眉页脚区域与分组内嵌套区块）。 */
 function focusDiagnostic(diagnostic: RenderDiagnostic): void {
+  if (diagnostic.blockId === 'page-settings') {
+    selectPage();
+    void nextTick(() => {
+      const col = diagnostic.columnId;
+      const testId =
+        col === 'widthMm'
+          ? 'prop-page-width'
+          : col === 'heightMm'
+            ? 'prop-page-height'
+            : col
+              ? `prop-${col}`
+              : 'prop-page-width';
+      const input = rootEl.value?.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+      selectExpressionInInput(input, diagnostic.expression);
+    });
+    return;
+  }
+
   if (diagnostic.blockId === 'page-header' || diagnostic.blockId === 'page-footer') {
     const band: BandName = diagnostic.blockId === 'page-header' ? 'header' : 'footer';
     const col = diagnostic.columnId;
@@ -518,6 +589,17 @@ function focusDiagnostic(diagnostic: RenderDiagnostic): void {
 
     if (block.kind === 'checkGroup') {
       root.querySelector<HTMLElement>('[data-testid="prop-check-field"]')?.scrollIntoView({ block: 'center' });
+      return;
+    }
+
+    if (block.kind === 'barcode') {
+      if (diagnostic.columnId === 'caption') {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-barcode-caption"]'), diagnostic.expression);
+      } else if (diagnostic.columnId === 'value' || block.valueTemplate) {
+        selectExpressionInInput(root.querySelector<HTMLElement>('[data-testid="prop-barcode-template"]'), diagnostic.expression);
+      } else {
+        root.querySelector<HTMLElement>('[data-testid="prop-barcode-field"]')?.scrollIntoView({ block: 'center' });
+      }
     }
   });
 }
@@ -1100,6 +1182,22 @@ function imageSourceLabel(block: ImageBlock): string {
   return block.resourceKey ? block.resourceKey : '{' + (block.resourceKeyField ?? '') + '}';
 }
 
+function barcodeSourceLabel(block: BarcodeBlock): string {
+  if (block.fieldKey) {
+    return '{' + '{' + block.fieldKey + '}' + '}';
+  }
+  return block.valueTemplate || '（未设置内容）';
+}
+
+function onPagePresetChange(presetKey: string): void {
+  if (presetKey === 'custom') {
+    return;
+  }
+  commit((draft) => {
+    draft.page = applyPageSizePreset(draft.page, presetKey);
+  });
+}
+
 const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   { value: 'left', label: '左对齐' },
   { value: 'center', label: '居中' },
@@ -1349,6 +1447,26 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
             <NButton
               size="tiny"
               secondary
+              data-testid="add-barcode"
+              :disabled="readonly"
+              @click="addBlock(createBarcodeBlock(firstStringFieldKey))"
+            >
+              <template #icon><NIcon :component="BarcodeOutline" /></template>
+              条形码
+            </NButton>
+            <NButton
+              size="tiny"
+              secondary
+              data-testid="add-qrcode"
+              :disabled="readonly"
+              @click="addBlock(createQrCodeBlock(firstStringFieldKey))"
+            >
+              <template #icon><NIcon :component="QrCodeOutline" /></template>
+              二维码
+            </NButton>
+            <NButton
+              size="tiny"
+              secondary
               data-testid="add-checkgroup"
               :disabled="readonly"
               @click="addBlock(createCheckGroupBlock(scalarFields[0]?.fieldKey ?? ''))"
@@ -1369,7 +1487,7 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               class="tree-item"
               :class="{
                 active: selectedBlockId === null,
-                error: errorBlockIds.has('page-header') || errorBlockIds.has('page-footer'),
+                error: errorBlockIds.has('page-settings') || errorBlockIds.has('page-header') || errorBlockIds.has('page-footer'),
               }"
               data-testid="tree-page"
               @click="selectPage"
@@ -1423,15 +1541,16 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
         </div>
       </aside>
 
-      <!-- 中栏：A4 版面画布 -->
+      <!-- 中栏：版面画布 -->
       <main v-show="viewMode !== 'preview'" class="tenon-designer__canvas-wrap">
-        <div class="canvas-meta-bar">
-          <span>A4 · {{ template.page.orientation === 'portrait' ? '纵向 210 × 297 mm' : '横向 297 × 210 mm' }}</span>
+        <div class="canvas-meta-bar" data-testid="canvas-meta-bar">
+          <span>{{ pageSizeBadgeLabel }} · {{ template.page.orientation === 'portrait' ? '纵向' : '横向' }} {{ effectivePageWidthMm }} × {{ effectivePageHeightMm }} mm</span>
           <span>边距 {{ template.page.marginTopMm }}/{{ template.page.marginRightMm }}/{{ template.page.marginBottomMm }}/{{ template.page.marginLeftMm }} mm</span>
         </div>
         <div
           class="paper"
           :class="{ 'is-landscape': template.page.orientation === 'landscape' }"
+          :style="paperCustomStyle"
           data-testid="designer-canvas"
           @dragover.prevent
           @drop="onCanvasDrop"
@@ -1585,6 +1704,15 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                 <small v-if="b.captionTemplate">{{ b.captionTemplate }}</small>
               </div>
             </template>
+            <template v-else-if="b.kind === 'barcode'">
+              <div class="image-placeholder" :style="{ textAlign: b.align }">
+                <span class="barcode-box" :data-symbology="b.symbology">
+                  <NIcon :component="b.symbology === 'qrCode' ? QrCodeOutline : BarcodeOutline" :size="15" />
+                  <span>{{ b.symbology === 'qrCode' ? 'QR 二维码' : 'Code 128' }} · {{ barcodeSourceLabel(b) }}（{{ b.widthMm }}×{{ b.heightMm }}mm）</span>
+                </span>
+                <small v-if="b.captionTemplate">{{ b.captionTemplate }}</small>
+              </div>
+            </template>
             <template v-else-if="b.kind === 'checkGroup'">
               <div class="check-preview">
                 <strong>{{ b.label }}：</strong>
@@ -1682,7 +1810,11 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
 
         <div class="tenon-designer__panel-scroll prop-body">
           <template v-if="selectedBlock === null">
-            <div class="prop-section">
+            <div
+              class="prop-section"
+              :class="{ 'has-error': errorBlockIds.has('page-settings') }"
+              data-testid="prop-section-page"
+            >
               <div class="prop-section__title">基础设置</div>
               <div class="prop-field">
                 <span class="prop-label">模板名称</span>
@@ -1693,6 +1825,48 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   :disabled="readonly"
                   @update:value="(v: string) => commit((d) => { d.name = v; }, 'name')"
                 />
+              </div>
+              <div class="prop-field">
+                <span class="prop-label">纸张规格</span>
+                <NSelect
+                  size="small"
+                  data-testid="prop-page-preset"
+                  :data-value="currentPagePresetKey"
+                  :value="currentPagePresetKey"
+                  :options="pageSizePresetOptions"
+                  :disabled="readonly"
+                  @update:value="onPagePresetChange"
+                />
+              </div>
+              <div class="prop-grid-2">
+                <div class="prop-field">
+                  <span class="prop-label">纸张宽度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="20"
+                    :max="2000"
+                    :step="1"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-page-width')"
+                    :value="template.page.widthMm"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => commit((d) => { if (v !== null && Number.isFinite(v)) d.page.widthMm = Math.max(20, Math.min(2000, Number(v.toFixed(1)))); }, 'pageW')"
+                  />
+                </div>
+                <div class="prop-field">
+                  <span class="prop-label">纸张高度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="20"
+                    :max="2000"
+                    :step="1"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-page-height')"
+                    :value="template.page.heightMm"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => commit((d) => { if (v !== null && Number.isFinite(v)) d.page.heightMm = Math.max(20, Math.min(2000, Number(v.toFixed(1)))); }, 'pageH')"
+                  />
+                </div>
               </div>
               <div class="prop-field">
                 <span class="prop-label">纸张方向</span>
@@ -2820,6 +2994,22 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   size="tiny"
                   secondary
                   :disabled="readonly"
+                  @click="addChildToSelectedGroup(createBarcodeBlock(groupChildrenFields(selGroup).find((x) => x.dataType === 'string')?.fieldKey ?? ''))"
+                >
+                  + 子条码
+                </NButton>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :disabled="readonly"
+                  @click="addChildToSelectedGroup(createQrCodeBlock(groupChildrenFields(selGroup).find((x) => x.dataType === 'string')?.fieldKey ?? ''))"
+                >
+                  + 子二维码
+                </NButton>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :disabled="readonly"
                   @click="addChildToSelectedGroup(createCheckGroupBlock(groupChildrenFields(selGroup).find((x) => x.dataType !== 'collection')?.fieldKey ?? ''))"
                 >
                   + 子勾选组
@@ -2835,6 +3025,162 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                 >
                   + 子表（{{ subCol.label }}）
                 </NButton>
+              </div>
+            </div>
+
+            <div v-if="selBarcode" class="prop-section" data-testid="prop-section-barcode">
+              <div class="prop-section__title">条码与二维码设置</div>
+              <div class="prop-field">
+                <span class="prop-label">编码制式</span>
+                <NSelect
+                  size="small"
+                  data-testid="prop-barcode-symbology"
+                  :data-value="selBarcode.symbology"
+                  :value="selBarcode.symbology"
+                  :options="barcodeSymbologyOptions"
+                  :disabled="readonly"
+                  @update:value="(v: BarcodeSymbology) => editBlock(selBarcode?.blockId, 'barcode', (b) => { b.symbology = v; if (v === 'qrCode' && !b.qrEccLevel) b.qrEccLevel = 'm'; })"
+                />
+              </div>
+              <div class="prop-field">
+                <span class="prop-label">绑定字符串字段</span>
+                <NSelect
+                  size="small"
+                  data-testid="prop-barcode-field"
+                  :data-value="selBarcode.fieldKey ?? ''"
+                  :value="selBarcode.fieldKey ?? ''"
+                  :options="scopedBarcodeFieldOptionalOptions"
+                  :disabled="readonly"
+                  @update:value="(v: string) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v) { b.fieldKey = v; delete b.valueTemplate; } else { delete b.fieldKey; } })"
+                />
+              </div>
+              <div class="prop-field">
+                <span class="prop-label">或内容模板（支持双花括号字段插值）</span>
+                <NInput
+                  size="small"
+                  :input-props="testIdProps('prop-barcode-template')"
+                  :value="selBarcode.valueTemplate ?? ''"
+                  placeholder="例如：DOC-{{documentNo}}"
+                  :disabled="readonly"
+                  @update:value="(v: string) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v) { b.valueTemplate = v; delete b.fieldKey; } else { delete b.valueTemplate; } }, 'bcTpl')"
+                />
+              </div>
+              <div class="prop-grid-2">
+                <div class="prop-field">
+                  <span class="prop-label">宽度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="4"
+                    :step="1"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-barcode-width')"
+                    :value="selBarcode.widthMm"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v !== null && Number.isFinite(v)) b.widthMm = Math.max(4, Number(v.toFixed(1))); }, 'bcW')"
+                  />
+                </div>
+                <div class="prop-field">
+                  <span class="prop-label">高度 (mm)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="4"
+                    :step="1"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-barcode-height')"
+                    :value="selBarcode.heightMm"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v !== null && Number.isFinite(v)) b.heightMm = Math.max(4, Number(v.toFixed(1))); }, 'bcH')"
+                  />
+                </div>
+              </div>
+              <div v-if="selBarcode.symbology === 'qrCode'" class="prop-field">
+                <span class="prop-label">QR 容错级别</span>
+                <NSelect
+                  size="small"
+                  data-testid="prop-barcode-ecc"
+                  :data-value="selBarcode.qrEccLevel ?? 'm'"
+                  :value="selBarcode.qrEccLevel ?? 'm'"
+                  :options="qrEccOptions"
+                  :disabled="readonly"
+                  @update:value="(v: QrErrorCorrectionLevel) => editBlock(selBarcode?.blockId, 'barcode', (b) => { b.qrEccLevel = v; })"
+                />
+              </div>
+              <div class="prop-grid-2">
+                <div class="prop-field">
+                  <span class="prop-label">静区模块数（可选）</span>
+                  <NInputNumber
+                    size="small"
+                    :min="selBarcode.symbology === 'qrCode' ? 1 : 4"
+                    :max="selBarcode.symbology === 'qrCode' ? 20 : 40"
+                    :step="1"
+                    :show-button="false"
+                    clearable
+                    :placeholder="selBarcode.symbology === 'qrCode' ? '默认 4' : '默认 10'"
+                    :input-props="testIdProps('prop-barcode-quiet-zone')"
+                    :value="selBarcode.quietZoneModules ?? null"
+                    :disabled="readonly"
+                    @update:value="(v: number | null) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v !== null && Number.isFinite(v)) b.quietZoneModules = Math.trunc(v); else delete b.quietZoneModules; }, 'bcQz')"
+                  />
+                </div>
+                <div class="prop-field">
+                  <span class="prop-label">编码文本字号 (pt)</span>
+                  <NInputNumber
+                    size="small"
+                    :min="5"
+                    :max="24"
+                    :step="0.5"
+                    :show-button="false"
+                    :input-props="testIdProps('prop-barcode-value-fontsize')"
+                    :value="selBarcode.valueFontSizePt ?? 8.5"
+                    :disabled="readonly || !selBarcode.showValueText"
+                    @update:value="(v: number | null) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v !== null && Number.isFinite(v)) b.valueFontSizePt = Math.max(5, Math.min(24, Number(v.toFixed(1)))); }, 'bcFs')"
+                  />
+                </div>
+              </div>
+              <div class="prop-field">
+                <span class="prop-label">对齐方式</span>
+                <NButtonGroup size="tiny" data-testid="prop-barcode-align" :data-value="selBarcode.align">
+                  <NButton
+                    v-for="o in ALIGN_OPTIONS"
+                    :key="o.value"
+                    :type="selBarcode.align === o.value ? 'primary' : 'default'"
+                    :secondary="selBarcode.align === o.value"
+                    :disabled="readonly"
+                    @click="editBlock(selBarcode?.blockId, 'barcode', (b) => { b.align = o.value; })"
+                  >
+                    {{ o.label }}
+                  </NButton>
+                </NButtonGroup>
+              </div>
+              <div class="prop-field">
+                <span class="prop-label">图注文本（可选）</span>
+                <NInput
+                  size="small"
+                  :input-props="testIdProps('prop-barcode-caption')"
+                  :value="selBarcode.captionTemplate ?? ''"
+                  :disabled="readonly"
+                  @update:value="(v: string) => editBlock(selBarcode?.blockId, 'barcode', (b) => { if (v) b.captionTemplate = v; else delete b.captionTemplate; }, 'bcCap')"
+                />
+              </div>
+              <div class="prop-switch-row">
+                <span>显示编码原文</span>
+                <NSwitch
+                  size="small"
+                  data-testid="prop-barcode-show-text"
+                  :value="selBarcode.showValueText"
+                  :disabled="readonly"
+                  @update:value="(v: boolean) => editBlock(selBarcode?.blockId, 'barcode', (b) => { b.showValueText = v; })"
+                />
+              </div>
+              <div class="prop-switch-row">
+                <span>必填条码</span>
+                <NSwitch
+                  size="small"
+                  data-testid="prop-barcode-required"
+                  :value="selBarcode.required"
+                  :disabled="readonly"
+                  @update:value="(v: boolean) => editBlock(selBarcode?.blockId, 'barcode', (b) => { b.required = v; })"
+                />
               </div>
             </div>
           </template>
@@ -3396,6 +3742,18 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   background: #f8fafc;
   color: #475569;
   font-size: 12px;
+}
+.barcode-box {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 14px;
+  border: 1px dashed #64748b;
+  border-radius: 6px;
+  background: repeating-linear-gradient(90deg, #f8fafc 0, #f8fafc 6px, #f1f5f9 6px, #f1f5f9 8px);
+  color: #1e293b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
 }
 .check-preview {
   display: grid;

@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { HistoryManager } from '../history';
 import {
+  PAGE_SIZE_PRESETS,
+  applyPageSizePreset,
+  createBarcodeBlock,
   createBlankA4Template,
   createCheckGroupBlock,
   createGroupFromCollection,
   createImageBlock,
+  createQrCodeBlock,
   createSplitSignatureGridBlock,
+  detectPageSizePresetKey,
   findBlock,
   findBlockLocation,
   resolveScopedCatalogFields,
@@ -13,6 +18,7 @@ import {
 import {
   isReportTemplate,
   isViewerStateStale,
+  type BarcodeBlock,
   type BindingMode,
   type BindingOptions,
   type DataCatalog,
@@ -258,5 +264,70 @@ describe('@tenon-report/vue contracts', () => {
     expect(undefinedDiag.code).toBe('UNDEFINED_FIELD');
     expect(variableDiag.expression).toBe('{totalPage}');
     expect(variableDiag.suggestion).toBe('{totalPages}');
+  });
+
+  it('supports generic page size presets, custom dimensions, and safe margin clamping with undo/redo', () => {
+    const base = createBlankA4Template('tpl-size', '纸张预设测试');
+    expect(detectPageSizePresetKey(base.page)).toBe('a4');
+    expect(PAGE_SIZE_PRESETS.some((p) => p.key === 'a5')).toBe(true);
+
+    const history = new HistoryManager(base);
+
+    // 切换到 100x100 方卡预设：原 14/14/16/14mm 边距对称收敛至 6mm
+    const squareCardPage = applyPageSizePreset(base.page, 'card-100x100');
+    expect(squareCardPage.marginTopMm).toBe(6);
+    expect(squareCardPage.marginRightMm).toBe(6);
+    expect(squareCardPage.marginBottomMm).toBe(6);
+    expect(squareCardPage.marginLeftMm).toBe(6);
+
+    // 切换到 80x60 紧凑短票预设：边距收敛到 4mm
+    const compactPage = applyPageSizePreset(base.page, 'card-80x60');
+    expect(compactPage.widthMm).toBe(80);
+    expect(compactPage.heightMm).toBe(60);
+    expect(compactPage.marginLeftMm).toBeLessThanOrEqual(6);
+    expect(compactPage.marginTopMm).toBeLessThanOrEqual(6);
+    expect(detectPageSizePresetKey(compactPage)).toBe('card-80x60');
+    history.push({ ...base, page: compactPage });
+
+    // 手动调整为任意宽高时自动归为 custom
+    const customPage = { ...compactPage, widthMm: 120, heightMm: 90 };
+    expect(detectPageSizePresetKey(customPage)).toBe('custom');
+    history.push({ ...base, page: customPage });
+
+    expect(history.undo()?.page.widthMm).toBe(80);
+    expect(history.undo()?.page.widthMm).toBe(210);
+    expect(history.redo()?.page.heightMm).toBe(60);
+  });
+
+  it('creates code128 and qrCode barcode blocks with field/template bindings and round-trip serialization', () => {
+    const base = createBlankA4Template('tpl-bc', '条码与二维码契约');
+    const c128 = createBarcodeBlock('docNo');
+    const qr = createQrCodeBlock();
+    qr.valueTemplate = 'DOC:{{docNo}}|VER:{{version}}';
+    qr.qrEccLevel = 'q';
+
+    expect(c128.kind).toBe('barcode');
+    expect(c128.symbology).toBe('code128');
+    expect(c128.fieldKey).toBe('docNo');
+    expect(c128.valueTemplate).toBeUndefined();
+    expect(c128.showValueText).toBe(true);
+
+    expect(qr.kind).toBe('barcode');
+    expect(qr.symbology).toBe('qrCode');
+    expect(qr.fieldKey).toBeUndefined();
+    expect(qr.valueTemplate).toBe('DOC:{{docNo}}|VER:{{version}}');
+    expect(qr.showValueText).toBe(false);
+
+    const history = new HistoryManager(base);
+    history.push({ ...base, blocks: [c128, qr] });
+
+    const roundTripped = JSON.parse(JSON.stringify(history.current)) as ReportTemplate;
+    expect(isReportTemplate(roundTripped)).toBe(true);
+    expect(roundTripped.blocks).toHaveLength(2);
+    expect((roundTripped.blocks[0] as BarcodeBlock).symbology).toBe('code128');
+    expect((roundTripped.blocks[1] as BarcodeBlock).qrEccLevel).toBe('q');
+
+    expect(history.undo()?.blocks).toHaveLength(0);
+    expect(history.redo()?.blocks).toHaveLength(2);
   });
 });

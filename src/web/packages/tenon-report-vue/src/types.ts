@@ -3,6 +3,8 @@ export type TextAlign = 'left' | 'center' | 'right';
 export type KeepTogetherMode = 'auto' | 'required';
 export type SignatureLayoutMode = 'grid' | 'splitColumns';
 export type SignatureSlotPlacement = 'auto' | 'top' | 'left' | 'right';
+export type BarcodeSymbology = 'code128' | 'qrCode';
+export type QrErrorCorrectionLevel = 'l' | 'm' | 'q' | 'h';
 export type DiagnosticSeverity = 'warning' | 'error';
 export type RenderStage = 'schema' | 'binding' | 'shaping' | 'pagination' | 'rendering';
 export type BindingMode = 'compatible' | 'strict';
@@ -194,6 +196,23 @@ export interface GroupBlock extends ReportBlockBase {
   children: ReportBlock[];
 }
 
+export interface BarcodeBlock extends ReportBlockBase {
+  kind: 'barcode';
+  symbology: BarcodeSymbology;
+  fieldKey?: string;
+  valueTemplate?: string;
+  widthMm: number;
+  heightMm: number;
+  align: TextAlign;
+  required: boolean;
+  showValueText: boolean;
+  valueFontSizePt?: number;
+  quietZoneModules?: number;
+  qrEccLevel?: QrErrorCorrectionLevel;
+  captionTemplate?: string;
+  captionFontSizePt?: number;
+}
+
 export type ReportBlock =
   | TitleBlock
   | ParagraphBlock
@@ -202,7 +221,8 @@ export type ReportBlock =
   | SignatureGridBlock
   | ImageBlock
   | CheckGroupBlock
-  | GroupBlock;
+  | GroupBlock
+  | BarcodeBlock;
 
 export interface ReportTemplate {
   schemaVersion: string;

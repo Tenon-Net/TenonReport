@@ -1,11 +1,13 @@
 import { cloneDeep } from './history';
 import type {
+  BarcodeBlock,
   CheckGroupBlock,
   DataCatalog,
   FieldDescriptor,
   FieldGridBlock,
   GroupBlock,
   ImageBlock,
+  PageSettings,
   ParagraphBlock,
   ReportBlock,
   ReportTemplate,
@@ -14,6 +16,55 @@ import type {
   TableColumn,
   TitleBlock,
 } from './types';
+
+export interface PageSizePreset {
+  key: string;
+  label: string;
+  shortLabel: string;
+  widthMm: number;
+  heightMm: number;
+  recommendedMarginMm?: number;
+}
+
+export const PAGE_SIZE_PRESETS: readonly PageSizePreset[] = [
+  { key: 'a4', label: 'A4（210 × 297 mm）', shortLabel: 'A4', widthMm: 210, heightMm: 297 },
+  { key: 'a5', label: 'A5（148 × 210 mm）', shortLabel: 'A5', widthMm: 148, heightMm: 210, recommendedMarginMm: 10 },
+  { key: 'b5', label: 'B5（176 × 250 mm）', shortLabel: 'B5', widthMm: 176, heightMm: 250, recommendedMarginMm: 12 },
+  { key: 'card-100x100', label: '方卡（100 × 100 mm）', shortLabel: '100×100', widthMm: 100, heightMm: 100, recommendedMarginMm: 6 },
+  { key: 'card-100x150', label: '单据卡（100 × 150 mm）', shortLabel: '100×150', widthMm: 100, heightMm: 150, recommendedMarginMm: 6 },
+  { key: 'card-80x60', label: '短票（80 × 60 mm）', shortLabel: '80×60', widthMm: 80, heightMm: 60, recommendedMarginMm: 4 },
+];
+
+export function detectPageSizePresetKey(page: Pick<PageSettings, 'widthMm' | 'heightMm'>): string {
+  const matched = PAGE_SIZE_PRESETS.find(
+    (p) => Math.abs(p.widthMm - page.widthMm) < 0.05 && Math.abs(p.heightMm - page.heightMm) < 0.05,
+  );
+  return matched ? matched.key : 'custom';
+}
+
+/** 应用通用纸张尺寸预设；当既有边距对目标小尺寸过宽（单侧超过目标短边 15%）时自动收敛到推荐安全边距。 */
+export function applyPageSizePreset(page: PageSettings, presetKey: string): PageSettings {
+  const preset = PAGE_SIZE_PRESETS.find((p) => p.key === presetKey);
+  if (!preset) {
+    return { ...page };
+  }
+
+  const next: PageSettings = {
+    ...page,
+    widthMm: preset.widthMm,
+    heightMm: preset.heightMm,
+  };
+
+  if (preset.recommendedMarginMm !== undefined) {
+    const cap = preset.recommendedMarginMm;
+    if (next.marginTopMm > cap) next.marginTopMm = cap;
+    if (next.marginRightMm > cap) next.marginRightMm = cap;
+    if (next.marginBottomMm > cap) next.marginBottomMm = cap;
+    if (next.marginLeftMm > cap) next.marginLeftMm = cap;
+  }
+
+  return next;
+}
 
 let counter = 0;
 
@@ -125,6 +176,43 @@ export function createImageBlock(resourceKey = 'diagram-key'): ImageBlock {
     heightMm: 30,
     align: 'center',
     required: true,
+    captionFontSizePt: 8.5,
+  };
+}
+
+export function createBarcodeBlock(fieldKey = ''): BarcodeBlock {
+  const trimmed = fieldKey.trim();
+  return {
+    kind: 'barcode',
+    blockId: newId('blk-barcode'),
+    label: '一维条码',
+    symbology: 'code128',
+    ...(trimmed ? { fieldKey: trimmed } : { valueTemplate: 'CODE-128-0001' }),
+    widthMm: 60,
+    heightMm: 18,
+    align: 'center',
+    required: true,
+    showValueText: true,
+    valueFontSizePt: 8.5,
+    captionFontSizePt: 8.5,
+  };
+}
+
+export function createQrCodeBlock(fieldKey = ''): BarcodeBlock {
+  const trimmed = fieldKey.trim();
+  return {
+    kind: 'barcode',
+    blockId: newId('blk-qrcode'),
+    label: '二维码',
+    symbology: 'qrCode',
+    ...(trimmed ? { fieldKey: trimmed } : { valueTemplate: 'QR-SAMPLE-0001' }),
+    widthMm: 28,
+    heightMm: 28,
+    align: 'center',
+    required: true,
+    showValueText: false,
+    valueFontSizePt: 8,
+    qrEccLevel: 'm',
     captionFontSizePt: 8.5,
   };
 }
