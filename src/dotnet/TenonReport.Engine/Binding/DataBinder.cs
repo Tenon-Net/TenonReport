@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using SkiaSharp;
 using TenonReport.Contracts;
+using TenonReport.Engine.Rendering;
 
 namespace TenonReport.Engine.Binding;
 
@@ -110,6 +111,23 @@ internal sealed record BoundGroupBlock(
     string Label,
     GroupBlock Definition,
     IReadOnlyList<BoundGroupInstance> Instances) : BoundBlock(BlockId, Label);
+
+internal sealed record BoundBarcodeBlock(
+    string BlockId,
+    string Label,
+    BarcodeSymbology Symbology,
+    bool HasValue,
+    string? PayloadText,
+    bool[]? Bars1D,
+    bool[,]? Matrix2D,
+    int QuietZoneModules,
+    float WidthMm,
+    float HeightMm,
+    TextAlign Align,
+    bool ShowValueText,
+    float ValueFontSizePt,
+    string? CaptionText,
+    float CaptionFontSizePt) : BoundBlock(BlockId, Label);
 
 internal sealed record BoundBandSegment(
     string ColumnId,
@@ -308,6 +326,10 @@ internal sealed partial class DataBinder
 
                 case GroupBlock group:
                     boundBlocks.Add(BindGroup(group, scopeStack, catalogScopeStack, resources, currentRecordKey, mode, diagnostics));
+                    break;
+
+                case BarcodeBlock barcode:
+                    boundBlocks.Add(BindBarcode(barcode, scopeStack, catalogScopeStack, groupNumberText, currentRecordKey, mode, diagnostics));
                     break;
 
                 default:
@@ -1029,6 +1051,238 @@ internal sealed partial class DataBinder
             block.WidthMm,
             block.HeightMm,
             block.Align,
+            captionText,
+            block.CaptionFontSizePt);
+    }
+
+    private static BoundBarcodeBlock BindBarcode(
+        BarcodeBlock block,
+        IReadOnlyList<JsonElement> scopeStack,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? catalogScopeStack,
+        string? groupNumberText,
+        string? currentRecordKey,
+        BindingMode mode,
+        List<RenderDiagnostic> diagnostics)
+    {
+        var defaultQuietZone = block.Symbology == BarcodeSymbology.Code128 ? 10 : 4;
+        var quietZone = block.QuietZoneModules ?? defaultQuietZone;
+
+        BoundBarcodeBlock EmptyResult() => new(
+            block.BlockId,
+            block.Label,
+            block.Symbology,
+            false,
+            null,
+            null,
+            null,
+            quietZone,
+            block.WidthMm,
+            block.HeightMm,
+            block.Align,
+            block.ShowValueText,
+            block.ValueFontSizePt,
+            null,
+            block.CaptionFontSizePt);
+
+        string? payload;
+        if (!string.IsNullOrWhiteSpace(block.FieldKey))
+        {
+            var fieldKey = block.FieldKey;
+            var exists = TryResolveScopedElement(scopeStack, catalogScopeStack, fieldKey, mode, out var value, out var descriptor);
+            var effectiveRequired = block.Required || (descriptor?.Required ?? false);
+            var fieldDisplay = FormatFieldDisplay(fieldKey, descriptor);
+
+            if (!exists || value.ValueKind == JsonValueKind.Undefined)
+            {
+                if (effectiveRequired)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        FieldKey = fieldKey,
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”缺失。"
+                    });
+                }
+                else if (mode == BindingMode.Strict && catalogScopeStack is null)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.UNDEFINED_FIELD,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        FieldKey = fieldKey,
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”在当前数据上下文中不存在。"
+                    });
+                }
+
+                return EmptyResult();
+            }
+
+            if (value.ValueKind == JsonValueKind.Null)
+            {
+                if (effectiveRequired)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        FieldKey = fieldKey,
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”为空值（null）。"
+                    });
+                }
+                else if (mode == BindingMode.Strict && descriptor is { Nullable: false })
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        FieldKey = fieldKey,
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”声明为不可空（Nullable=false），实际收到 null。"
+                    });
+                }
+
+                return EmptyResult();
+            }
+
+            if (value.ValueKind != JsonValueKind.String)
+            {
+                diagnostics.Add(new RenderDiagnostic
+                {
+                    Severity = DiagnosticSeverity.Error,
+                    Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                    Stage = RenderStage.Binding,
+                    BlockId = block.BlockId,
+                    FieldKey = fieldKey,
+                    RecordKey = currentRecordKey,
+                    Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”期望 String，实际 {DescribeJsonKind(value.ValueKind)}。"
+                });
+                return EmptyResult();
+            }
+
+            payload = value.GetString();
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                if (effectiveRequired)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        FieldKey = fieldKey,
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”为空字符串或仅包含空白字符。"
+                    });
+                }
+
+                return EmptyResult();
+            }
+        }
+        else
+        {
+            var errorCountBefore = diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+            payload = ResolveTemplateText(
+                block.ValueTemplate!,
+                scopeStack,
+                catalogScopeStack,
+                groupNumberText,
+                block.BlockId,
+                columnId: "value",
+                currentRecordKey,
+                mode,
+                diagnostics,
+                locationPrefix: $"条码“{block.Label}”内容");
+
+            if (diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorCountBefore)
+            {
+                return EmptyResult();
+            }
+
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                if (block.Required)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                        Stage = RenderStage.Binding,
+                        BlockId = block.BlockId,
+                        ColumnId = "value",
+                        RecordKey = currentRecordKey,
+                        Message = $"条码区块“{block.Label}”：必填条码内容解析结果为空或仅包含空白字符。"
+                    });
+                }
+
+                return EmptyResult();
+            }
+        }
+
+        if (!BarcodeMatrixEncoder.TryEncode(
+                block.Symbology,
+                payload,
+                block.QrEccLevel,
+                out var bars1D,
+                out var matrix2D,
+                out var encodeErrorCode,
+                out var encodeErrorMessage,
+                out var suggestion))
+        {
+            diagnostics.Add(new RenderDiagnostic
+            {
+                Severity = DiagnosticSeverity.Error,
+                Code = encodeErrorCode,
+                Stage = RenderStage.Binding,
+                BlockId = block.BlockId,
+                FieldKey = block.FieldKey,
+                RecordKey = currentRecordKey,
+                Suggestion = suggestion,
+                Message = $"条码区块“{block.Label}”：{encodeErrorMessage}"
+            });
+            return EmptyResult();
+        }
+
+        var captionText = string.IsNullOrWhiteSpace(block.CaptionTemplate)
+            ? null
+            : ResolveTemplateText(
+                block.CaptionTemplate,
+                scopeStack,
+                catalogScopeStack,
+                groupNumberText,
+                block.BlockId,
+                columnId: "caption",
+                currentRecordKey,
+                mode,
+                diagnostics,
+                locationPrefix: $"条码“{block.Label}”图注");
+
+        return new BoundBarcodeBlock(
+            block.BlockId,
+            block.Label,
+            block.Symbology,
+            true,
+            payload,
+            bars1D,
+            matrix2D,
+            quietZone,
+            block.WidthMm,
+            block.HeightMm,
+            block.Align,
+            block.ShowValueText,
+            block.ValueFontSizePt,
             captionText,
             block.CaptionFontSizePt);
     }

@@ -51,6 +51,7 @@ public sealed record FieldFormatOptions
 [JsonDerivedType(typeof(ImageBlock), "image")]
 [JsonDerivedType(typeof(CheckGroupBlock), "checkGroup")]
 [JsonDerivedType(typeof(GroupBlock), "group")]
+[JsonDerivedType(typeof(BarcodeBlock), "barcode")]
 public abstract record ReportBlock
 {
     public required string BlockId { get; init; }
@@ -199,4 +200,22 @@ public sealed record GroupBlock : ReportBlock
     public string? ContinuationSuffix { get; init; } = "（续）";
     public string EmptyText { get; init; } = "暂无分组数据";
     public IReadOnlyList<ReportBlock> Children { get; init; } = [];
+}
+
+/// <summary>受控矢量条码/二维码区块：支持直接绑定标量字符串字段或占位符文本模板，以纯矢量矩形输出至 PDF。</summary>
+public sealed record BarcodeBlock : ReportBlock
+{
+    public BarcodeSymbology Symbology { get; init; } = BarcodeSymbology.Code128;
+    public string? FieldKey { get; init; }
+    public string? ValueTemplate { get; init; }
+    public float WidthMm { get; init; } = 60f;
+    public float HeightMm { get; init; } = 18f;
+    public TextAlign Align { get; init; } = TextAlign.Left;
+    public bool Required { get; init; } = true;
+    public bool ShowValueText { get; init; } = true;
+    public float ValueFontSizePt { get; init; } = 8.5f;
+    public int? QuietZoneModules { get; init; }
+    public QrErrorCorrectionLevel QrEccLevel { get; init; } = QrErrorCorrectionLevel.M;
+    public string? CaptionTemplate { get; init; }
+    public float CaptionFontSizePt { get; init; } = 8.5f;
 }

@@ -8,6 +8,10 @@ namespace TenonReport.Engine.Binding;
 internal static class TemplateValidator
 {
     private const int MaxGroupNestingDepth = 4;
+    private const float PointsPerMm = 72f / 25.4f;
+    private const float MinPageDimensionMm = 20f;
+    private const float MaxPageDimensionMm = 2000f;
+    private const float MinEffectiveContentSpanPt = 20f;
 
     public static void Validate(
         ReportTemplate template,
@@ -37,11 +41,94 @@ internal static class TemplateValidator
         IReadOnlyList<Dictionary<string, FieldDescriptor>>? rootChain,
         List<RenderDiagnostic> diagnostics)
     {
+        ValidatePageSettings(template.Page, template.Header, template.Footer, diagnostics);
         ValidateBand(template.Header, "page-header", "页眉", mode, rootChain, diagnostics);
         ValidateBand(template.Footer, "page-footer", "页脚", mode, rootChain, diagnostics);
 
         var seenBlockIds = new HashSet<string>(StringComparer.Ordinal);
         ValidateStructureBlocks(template.Blocks, seenBlockIds, groupDepth: 0, mode, rootChain, diagnostics);
+    }
+
+    private static void ValidatePageSettings(
+        PageSettings? page,
+        HeaderFooterBand? header,
+        HeaderFooterBand? footer,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (page is null)
+        {
+            diagnostics.Add(SchemaError("page-settings", null, null, "模板缺少页面设置（page）。"));
+            return;
+        }
+
+        var dimensionsValid = true;
+        if (!float.IsFinite(page.WidthMm) || page.WidthMm < MinPageDimensionMm || page.WidthMm > MaxPageDimensionMm)
+        {
+            diagnostics.Add(SchemaError(
+                "page-settings",
+                "widthMm",
+                null,
+                $"页面宽度（{page.WidthMm} mm）无效，必须在 {MinPageDimensionMm:F0} ~ {MaxPageDimensionMm:F0} mm 范围内。"));
+            dimensionsValid = false;
+        }
+
+        if (!float.IsFinite(page.HeightMm) || page.HeightMm < MinPageDimensionMm || page.HeightMm > MaxPageDimensionMm)
+        {
+            diagnostics.Add(SchemaError(
+                "page-settings",
+                "heightMm",
+                null,
+                $"页面高度（{page.HeightMm} mm）无效，必须在 {MinPageDimensionMm:F0} ~ {MaxPageDimensionMm:F0} mm 范围内。"));
+            dimensionsValid = false;
+        }
+
+        var marginsValid = true;
+        ValidateMargin(page.MarginTopMm, "marginTopMm", "上边距", ref marginsValid, diagnostics);
+        ValidateMargin(page.MarginRightMm, "marginRightMm", "右边距", ref marginsValid, diagnostics);
+        ValidateMargin(page.MarginBottomMm, "marginBottomMm", "下边距", ref marginsValid, diagnostics);
+        ValidateMargin(page.MarginLeftMm, "marginLeftMm", "左边距", ref marginsValid, diagnostics);
+
+        if (string.IsNullOrWhiteSpace(page.FontKey))
+        {
+            diagnostics.Add(SchemaError("page-settings", "fontKey", null, "页面默认逻辑字体键（fontKey）不能为空。"));
+        }
+
+        if (!dimensionsValid || !marginsValid)
+        {
+            return;
+        }
+
+        var effectiveWidthMm = page.Orientation == PageOrientation.Landscape ? page.HeightMm : page.WidthMm;
+        var effectiveHeightMm = page.Orientation == PageOrientation.Landscape ? page.WidthMm : page.HeightMm;
+        var headerHeightMm = header is not null && float.IsFinite(header.HeightMm) ? Math.Max(0f, header.HeightMm) : 0f;
+        var footerHeightMm = footer is not null && float.IsFinite(footer.HeightMm) ? Math.Max(0f, footer.HeightMm) : 0f;
+
+        var contentWidthMm = effectiveWidthMm - page.MarginLeftMm - page.MarginRightMm;
+        var contentHeightMm = effectiveHeightMm - page.MarginTopMm - page.MarginBottomMm - headerHeightMm - footerHeightMm;
+
+        if (contentWidthMm * PointsPerMm <= MinEffectiveContentSpanPt ||
+            contentHeightMm * PointsPerMm <= MinEffectiveContentSpanPt)
+        {
+            diagnostics.Add(SchemaError(
+                "page-settings",
+                null,
+                null,
+                $"页面尺寸（{effectiveWidthMm:F1} × {effectiveHeightMm:F1} mm）扣除页边距及页眉页脚后，有效内容区（{contentWidthMm:F1} × {contentHeightMm:F1} mm）宽高不足，请调小页边距或增大纸张尺寸。"));
+        }
+    }
+
+    private static void ValidateMargin(
+        float value,
+        string columnId,
+        string label,
+        ref bool marginsValid,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (!float.IsFinite(value) || value < 0f)
+        {
+            diagnostics.Add(SchemaError("page-settings", columnId, null, $"页面{label}（{value} mm）无效，必须为不小于 0 的有限数值。"));
+            marginsValid = false;
+        }
     }
 
     private static void ValidateStructureBlocks(
@@ -114,6 +201,10 @@ internal static class TemplateValidator
 
                 case GroupBlock group:
                     ValidateGroupStructure(group, seenBlockIds, groupDepth, mode, scopeChain, diagnostics);
+                    break;
+
+                case BarcodeBlock barcode:
+                    ValidateBarcodeStructure(barcode, inGroup, mode, scopeChain, diagnostics);
                     break;
             }
         }
@@ -303,6 +394,84 @@ internal static class TemplateValidator
         }
     }
 
+    private static void ValidateBarcodeStructure(
+        BarcodeBlock barcode,
+        bool inGroup,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? scopeChain,
+        List<RenderDiagnostic> diagnostics)
+    {
+        var hasField = !string.IsNullOrWhiteSpace(barcode.FieldKey);
+        var hasTemplate = !string.IsNullOrWhiteSpace(barcode.ValueTemplate);
+        if (!hasField && !hasTemplate)
+        {
+            diagnostics.Add(SchemaError(barcode.BlockId, null, null, $"条码区块 '{barcode.Label}' 必须配置绑定字段（fieldKey）或内容模板（valueTemplate）。"));
+        }
+        else if (hasField && hasTemplate)
+        {
+            diagnostics.Add(SchemaError(barcode.BlockId, null, barcode.FieldKey, $"条码区块 '{barcode.Label}' 不能同时设置 fieldKey 与 valueTemplate，请只保留一种来源。"));
+        }
+
+        if (hasTemplate)
+        {
+            BandTemplateParser.TryParse(
+                barcode.ValueTemplate,
+                barcode.BlockId,
+                columnId: "value",
+                $"条码 '{barcode.Label}' 内容模板",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: inGroup,
+                mode: mode,
+                scopeChain: scopeChain);
+        }
+
+        if (!string.IsNullOrWhiteSpace(barcode.CaptionTemplate))
+        {
+            BandTemplateParser.TryParse(
+                barcode.CaptionTemplate,
+                barcode.BlockId,
+                columnId: "caption",
+                $"条码 '{barcode.Label}' 图注",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: inGroup,
+                mode: mode,
+                scopeChain: scopeChain);
+        }
+
+        if (!float.IsFinite(barcode.WidthMm) || barcode.WidthMm <= 0f ||
+            !float.IsFinite(barcode.HeightMm) || barcode.HeightMm <= 0f)
+        {
+            diagnostics.Add(SchemaError(barcode.BlockId, null, barcode.FieldKey, $"条码区块 '{barcode.Label}' 的宽高必须大于 0 mm。"));
+        }
+
+        if (!float.IsFinite(barcode.ValueFontSizePt) || barcode.ValueFontSizePt <= 0f)
+        {
+            diagnostics.Add(SchemaError(barcode.BlockId, null, barcode.FieldKey, $"条码区块 '{barcode.Label}' 的编码文本字号必须大于 0 pt。"));
+        }
+
+        if (!float.IsFinite(barcode.CaptionFontSizePt) || barcode.CaptionFontSizePt <= 0f)
+        {
+            diagnostics.Add(SchemaError(barcode.BlockId, null, barcode.FieldKey, $"条码区块 '{barcode.Label}' 的图注字号必须大于 0 pt。"));
+        }
+
+        if (barcode.QuietZoneModules is int qz)
+        {
+            var (minQz, maxQz) = barcode.Symbology == BarcodeSymbology.Code128 ? (4, 40) : (1, 20);
+            if (qz < minQz || qz > maxQz)
+            {
+                diagnostics.Add(SchemaError(
+                    barcode.BlockId,
+                    "quietZoneModules",
+                    barcode.FieldKey,
+                    $"条码区块 '{barcode.Label}' 的静区模块数（{qz}）必须在 {minQz} ~ {maxQz} 范围内。"));
+            }
+        }
+    }
+
     private static void ValidateCheckGroupStructure(CheckGroupBlock checkGroup, List<RenderDiagnostic> diagnostics)
     {
         if (string.IsNullOrWhiteSpace(checkGroup.FieldKey))
@@ -465,6 +634,10 @@ internal static class TemplateValidator
                 case GroupBlock group:
                     ValidateGroupAgainstCatalog(group, scopeChain, diagnostics);
                     break;
+
+                case BarcodeBlock barcode:
+                    ValidateBarcodeAgainstCatalog(barcode, scopeChain, inGroup, diagnostics);
+                    break;
             }
         }
     }
@@ -580,6 +753,40 @@ internal static class TemplateValidator
         if (!string.IsNullOrWhiteSpace(image.CaptionTemplate))
         {
             ValidatePlaceholders(image.CaptionTemplate, image.BlockId, scopeChain, inGroup, diagnostics);
+        }
+    }
+
+    private static void ValidateBarcodeAgainstCatalog(
+        BarcodeBlock barcode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>> scopeChain,
+        bool inGroup,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (!string.IsNullOrWhiteSpace(barcode.FieldKey))
+        {
+            var descriptor = ValidateScalarBinding(barcode.FieldKey, null, barcode.BlockId, null, scopeChain, inGroup, diagnostics);
+            if (descriptor is not null && descriptor.DataType != FieldDataType.String)
+            {
+                diagnostics.Add(new RenderDiagnostic
+                {
+                    Severity = DiagnosticSeverity.Error,
+                    Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                    Stage = RenderStage.Schema,
+                    BlockId = barcode.BlockId,
+                    FieldKey = barcode.FieldKey,
+                    Message = $"条码区块 '{barcode.Label}' 直接绑定的字段 '{barcode.FieldKey}' 必须是字符串类型，实际为 {descriptor.DataType}（如需格式化数值或日期，请改用 valueTemplate）。"
+                });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(barcode.ValueTemplate))
+        {
+            ValidatePlaceholders(barcode.ValueTemplate, barcode.BlockId, scopeChain, inGroup, diagnostics);
+        }
+
+        if (!string.IsNullOrWhiteSpace(barcode.CaptionTemplate))
+        {
+            ValidatePlaceholders(barcode.CaptionTemplate, barcode.BlockId, scopeChain, inGroup, diagnostics);
         }
     }
 

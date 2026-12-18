@@ -188,6 +188,10 @@ internal sealed class DocumentPaginator
                 case BoundGroupBlock group:
                     LayoutGroup(group, fontFamily, contentLeft, contentWidth, ref contentTop, contentBottom, startNewPage, pages, ref currentPage, ref cursorY, isPageEmpty, diagnostics);
                     break;
+
+                case BoundBarcodeBlock barcode:
+                    LayoutBarcode(barcode, fontFamily, contentLeft, contentWidth, ref contentTop, contentBottom, startNewPage, ref currentPage, ref cursorY, isPageEmpty, diagnostics);
+                    break;
             }
 
             if (HasPaginationError(diagnostics))
@@ -1841,6 +1845,255 @@ internal sealed class DocumentPaginator
         }
     }
 
+    private void LayoutBarcode(
+        BoundBarcodeBlock block,
+        RegisteredFontFamily fontFamily,
+        float contentLeft,
+        float contentWidth,
+        ref float contentTop,
+        float contentBottom,
+        PageStarter startNewPage,
+        ref LayoutPage currentPage,
+        ref float cursorY,
+        Func<bool> isPageEmpty,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (!block.HasValue)
+        {
+            return;
+        }
+
+        const float minCode128ModuleWidthMm = 0.12f;
+        const float minCode128HeightMm = 4.0f;
+        const float minQrModuleSizeMm = 0.20f;
+
+        var boxWidthPt = block.WidthMm * PointsPerMm;
+        var boxHeightPt = block.HeightMm * PointsPerMm;
+        if (boxWidthPt > contentWidth + 0.05f)
+        {
+            diagnostics.Add(CreateOverflow(
+                block.BlockId,
+                currentPage.PageNumber,
+                $"条码区块 '{block.Label}' 设定宽度（{block.WidthMm:F1} mm）超出页面有效内容宽度（{contentWidth / PointsPerMm:F1} mm）。"));
+            return;
+        }
+
+        var total1DModules = 0;
+        var total2DModules = 0;
+        if (block.Symbology == BarcodeSymbology.Code128)
+        {
+            if (block.Bars1D is null || block.Bars1D.Length == 0)
+            {
+                return;
+            }
+
+            total1DModules = block.Bars1D.Length + block.QuietZoneModules * 2;
+            var moduleWidthMm = block.WidthMm / total1DModules;
+            if (moduleWidthMm < minCode128ModuleWidthMm || block.HeightMm < minCode128HeightMm)
+            {
+                diagnostics.Add(CreateOverflow(
+                    block.BlockId,
+                    currentPage.PageNumber,
+                    $"条码区块 '{block.Label}' 在设定尺寸（{block.WidthMm:F1} × {block.HeightMm:F1} mm）下单条模块宽度为 {moduleWidthMm:F3} mm（物理可读要求不低于 {minCode128ModuleWidthMm:F2} mm 且条高不低于 {minCode128HeightMm:F1} mm），请增大条码尺寸或缩短编码内容。"));
+                return;
+            }
+        }
+        else
+        {
+            if (block.Matrix2D is null || block.Matrix2D.GetLength(0) == 0)
+            {
+                return;
+            }
+
+            total2DModules = block.Matrix2D.GetLength(0) + block.QuietZoneModules * 2;
+            var sideMm = Math.Min(block.WidthMm, block.HeightMm);
+            var moduleSizeMm = sideMm / total2DModules;
+            if (moduleSizeMm < minQrModuleSizeMm)
+            {
+                diagnostics.Add(CreateOverflow(
+                    block.BlockId,
+                    currentPage.PageNumber,
+                    $"二维码区块 '{block.Label}' 在设定尺寸（{block.WidthMm:F1} × {block.HeightMm:F1} mm）下单模块边长为 {moduleSizeMm:F3} mm（物理可读要求不低于 {minQrModuleSizeMm:F2} mm），请增大二维码宽高或精简编码内容。"));
+                return;
+            }
+        }
+
+        IReadOnlyList<MeasuredLine> valueLines = [];
+        var valueLineHeight = block.ValueFontSizePt * LineHeightFactor;
+        var valueTextHeight = 0f;
+        if (block.ShowValueText && !string.IsNullOrEmpty(block.PayloadText))
+        {
+            valueLines = _shaper.MeasureAndWrap(
+                block.PayloadText,
+                fontFamily,
+                block.ValueFontSizePt,
+                false,
+                boxWidthPt,
+                new TextMeasureContext(block.BlockId, "value", null, null),
+                diagnostics);
+            if (HasHorizontalOverflow(valueLines, boxWidthPt))
+            {
+                diagnostics.Add(CreateOverflow(block.BlockId, currentPage.PageNumber, $"条码区块 '{block.Label}' 的编码文本单字宽度超出条码区域宽度。"));
+                return;
+            }
+
+            valueTextHeight = 2f + valueLines.Count * valueLineHeight;
+        }
+
+        IReadOnlyList<MeasuredLine> captionLines = [];
+        var captionLineHeight = block.CaptionFontSizePt * LineHeightFactor;
+        var captionHeight = 0f;
+        if (!string.IsNullOrWhiteSpace(block.CaptionText))
+        {
+            captionLines = _shaper.MeasureAndWrap(
+                block.CaptionText,
+                fontFamily,
+                block.CaptionFontSizePt,
+                false,
+                contentWidth,
+                new TextMeasureContext(block.BlockId, "caption", null, null),
+                diagnostics);
+            if (HasHorizontalOverflow(captionLines, contentWidth))
+            {
+                diagnostics.Add(CreateOverflow(block.BlockId, currentPage.PageNumber, $"条码区块 '{block.Label}' 图注存在单字宽度超出页面有效宽度的内容。"));
+                return;
+            }
+
+            captionHeight = 2f + captionLines.Count * captionLineHeight;
+        }
+
+        var totalHeight = boxHeightPt + valueTextHeight + captionHeight;
+        if (!isPageEmpty() && cursorY + totalHeight > contentBottom + 0.01f)
+        {
+            currentPage = startNewPage(out contentTop);
+            cursorY = contentTop;
+            if (HasPaginationError(diagnostics))
+            {
+                return;
+            }
+        }
+
+        if (cursorY + totalHeight > contentBottom + 0.01f)
+        {
+            diagnostics.Add(CreateOverflow(
+                block.BlockId,
+                currentPage.PageNumber,
+                $"条码区块 '{block.Label}' 高度超出单页有效内容区。"));
+            return;
+        }
+
+        var boxX = block.Align switch
+        {
+            TextAlign.Center => contentLeft + (contentWidth - boxWidthPt) / 2f,
+            TextAlign.Right => contentLeft + contentWidth - boxWidthPt,
+            _ => contentLeft
+        };
+
+        if (block.Symbology == BarcodeSymbology.Code128 && block.Bars1D is not null)
+        {
+            currentPage.Rects.Add(new LayoutRect(boxX, cursorY, boxWidthPt, boxHeightPt, FillHex: "#FFFFFF"));
+            var modulePt = boxWidthPt / total1DModules;
+            var bars = block.Bars1D;
+            var i = 0;
+            while (i < bars.Length)
+            {
+                if (!bars[i])
+                {
+                    i++;
+                    continue;
+                }
+
+                var start = i;
+                while (i < bars.Length && bars[i])
+                {
+                    i++;
+                }
+
+                var barX = boxX + (block.QuietZoneModules + start) * modulePt;
+                var barW = (i - start) * modulePt;
+                currentPage.Rects.Add(new LayoutRect(barX, cursorY, barW, boxHeightPt, FillHex: "#000000"));
+            }
+        }
+        else if (block.Matrix2D is not null)
+        {
+            var sidePt = Math.Min(boxWidthPt, boxHeightPt);
+            var qrX = block.Align switch
+            {
+                TextAlign.Center => boxX + (boxWidthPt - sidePt) / 2f,
+                TextAlign.Right => boxX + (boxWidthPt - sidePt),
+                _ => boxX
+            };
+            var qrY = cursorY + (boxHeightPt - sidePt) / 2f;
+
+            currentPage.Rects.Add(new LayoutRect(qrX, qrY, sidePt, sidePt, FillHex: "#FFFFFF"));
+            var modulePt = sidePt / total2DModules;
+            var rows = block.Matrix2D.GetLength(0);
+            var cols = block.Matrix2D.GetLength(1);
+
+            for (var r = 0; r < rows; r++)
+            {
+                var rowY = qrY + (block.QuietZoneModules + r) * modulePt;
+                var c = 0;
+                while (c < cols)
+                {
+                    if (!block.Matrix2D[r, c])
+                    {
+                        c++;
+                        continue;
+                    }
+
+                    var start = c;
+                    while (c < cols && block.Matrix2D[r, c])
+                    {
+                        c++;
+                    }
+
+                    var runX = qrX + (block.QuietZoneModules + start) * modulePt;
+                    var runW = (c - start) * modulePt;
+                    currentPage.Rects.Add(new LayoutRect(runX, rowY, runW, modulePt, FillHex: "#000000"));
+                }
+            }
+        }
+
+        cursorY += boxHeightPt;
+
+        if (valueLines.Count > 0)
+        {
+            cursorY += 2f;
+            foreach (var line in valueLines)
+            {
+                currentPage.TextLines.Add(new LayoutTextLine(
+                    boxX,
+                    cursorY + block.ValueFontSizePt,
+                    boxWidthPt,
+                    block.ValueFontSizePt,
+                    false,
+                    TextAlign.Center,
+                    line,
+                    "#111827"));
+                cursorY += valueLineHeight;
+            }
+        }
+
+        if (captionLines.Count > 0)
+        {
+            cursorY += 2f;
+            foreach (var line in captionLines)
+            {
+                currentPage.TextLines.Add(new LayoutTextLine(
+                    contentLeft,
+                    cursorY + block.CaptionFontSizePt,
+                    contentWidth,
+                    block.CaptionFontSizePt,
+                    false,
+                    block.Align,
+                    line,
+                    "#4B5563"));
+                cursorY += captionLineHeight;
+            }
+        }
+    }
+
     private void LayoutCheckGroup(
         BoundCheckGroupBlock block,
         RegisteredFontFamily fontFamily,
@@ -2346,6 +2599,7 @@ internal sealed class DocumentPaginator
         BoundTableBlock table => table.Definition.Columns.Count == 0,
         BoundSignatureGridBlock signature => signature.Slots.Count == 0 && string.IsNullOrWhiteSpace(signature.HeaderText),
         BoundImageBlock image => !image.HasImage,
+        BoundBarcodeBlock barcode => !barcode.HasValue,
         BoundCheckGroupBlock checkGroup => checkGroup.Options.Count == 0,
         _ => false
     };
@@ -2426,6 +2680,7 @@ internal sealed class DocumentPaginator
         BoundTableBlock table => MeasureTableFirstUnitHeight(table, fontFamily, contentWidth, scratch),
         BoundSignatureGridBlock signature => MeasureSignatureStartHeight(signature, fontFamily, contentWidth, scratch),
         BoundImageBlock image => MeasureImageStartHeight(image, fontFamily, contentWidth, scratch),
+        BoundBarcodeBlock barcode => MeasureBarcodeStartHeight(barcode, fontFamily, contentWidth, scratch),
         BoundCheckGroupBlock checkGroup => MeasureCheckGroupFirstUnitHeight(checkGroup, fontFamily, contentWidth, scratch),
         BoundGroupBlock group => MeasureGroupStartHeight(group, fontFamily, contentWidth, contentHeight, scratch),
         _ => 0f
@@ -2448,6 +2703,37 @@ internal sealed class DocumentPaginator
             var lines = _shaper.MeasureAndWrap(image.CaptionText, fontFamily, image.CaptionFontSizePt, false, contentWidth,
                 new TextMeasureContext(image.BlockId, null, null, null), scratch);
             total += 2f + lines.Count * image.CaptionFontSizePt * LineHeightFactor;
+        }
+
+        return total;
+    }
+
+    private float MeasureBarcodeStartHeight(
+        BoundBarcodeBlock barcode,
+        RegisteredFontFamily fontFamily,
+        float contentWidth,
+        List<RenderDiagnostic> scratch)
+    {
+        if (!barcode.HasValue)
+        {
+            return 0f;
+        }
+
+        var boxWidthPt = barcode.WidthMm * PointsPerMm;
+        var total = barcode.HeightMm * PointsPerMm;
+
+        if (barcode.ShowValueText && !string.IsNullOrEmpty(barcode.PayloadText))
+        {
+            var valueLines = _shaper.MeasureAndWrap(barcode.PayloadText, fontFamily, barcode.ValueFontSizePt, false, boxWidthPt,
+                new TextMeasureContext(barcode.BlockId, "value", null, null), scratch);
+            total += 2f + valueLines.Count * barcode.ValueFontSizePt * LineHeightFactor;
+        }
+
+        if (!string.IsNullOrWhiteSpace(barcode.CaptionText))
+        {
+            var captionLines = _shaper.MeasureAndWrap(barcode.CaptionText, fontFamily, barcode.CaptionFontSizePt, false, contentWidth,
+                new TextMeasureContext(barcode.BlockId, "caption", null, null), scratch);
+            total += 2f + captionLines.Count * barcode.CaptionFontSizePt * LineHeightFactor;
         }
 
         return total;

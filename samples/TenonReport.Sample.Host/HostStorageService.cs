@@ -344,6 +344,10 @@ public sealed partial class HostStorageService
                     return true;
                 case CheckGroupBlock checkGroup when !string.IsNullOrWhiteSpace(checkGroup.FieldKey):
                     return true;
+                case BarcodeBlock barcode when !string.IsNullOrWhiteSpace(barcode.FieldKey)
+                    || HasPlaceholderBinding(barcode.ValueTemplate)
+                    || HasPlaceholderBinding(barcode.CaptionTemplate):
+                    return true;
                 case GroupBlock group when !string.IsNullOrWhiteSpace(group.DatasetKey)
                     || !string.IsNullOrWhiteSpace(group.GroupKeyField)
                     || HasPlaceholderBinding(group.HeaderTemplate)

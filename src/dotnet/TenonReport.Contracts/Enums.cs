@@ -96,3 +96,19 @@ public enum SignatureSlotPlacement
     Left,
     Right
 }
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum BarcodeSymbology
+{
+    Code128,
+    QrCode
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum QrErrorCorrectionLevel
+{
+    L,
+    M,
+    Q,
+    H
+}
