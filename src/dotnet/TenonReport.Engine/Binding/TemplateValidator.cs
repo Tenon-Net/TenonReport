@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using TenonReport.Contracts;
 
 namespace TenonReport.Engine.Binding;
@@ -6,42 +5,54 @@ namespace TenonReport.Engine.Binding;
 /// <summary>
 /// 模板 Schema 自检与字段目录契约校验。仅按稳定 fieldKey / columnId 校验，完全忽略显示名。
 /// </summary>
-internal static partial class TemplateValidator
+internal static class TemplateValidator
 {
     private const int MaxGroupNestingDepth = 4;
 
-    [GeneratedRegex(@"\{\{\s*([A-Za-z0-9_.\-@]+)\s*\}\}", RegexOptions.Compiled)]
-    private static partial Regex PlaceholderRegex();
-
-    public static void Validate(ReportTemplate template, DataCatalog? catalog, List<RenderDiagnostic> diagnostics)
+    public static void Validate(
+        ReportTemplate template,
+        DataCatalog? catalog,
+        List<RenderDiagnostic> diagnostics,
+        BindingMode mode = BindingMode.Compatible)
     {
-        ValidateStructure(template, diagnostics);
+        Dictionary<string, FieldDescriptor>? rootScope = catalog is null ? null : IndexFields(catalog.Fields);
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? rootChain = rootScope is null ? null : [rootScope];
 
-        if (catalog is null)
+        ValidateStructure(template, mode, rootChain, diagnostics);
+
+        if (catalog is null || rootScope is null || rootChain is null)
         {
             return;
         }
 
         ValidateCatalogTree(catalog.Fields, "字段目录", diagnostics);
-        var rootScope = IndexFields(catalog.Fields);
-        ValidateBlocksAgainstCatalog(template.Blocks, [rootScope], inGroup: false, diagnostics);
+        ValidateBandAgainstCatalog(template.Header, "page-header", "页眉", rootChain, diagnostics);
+        ValidateBandAgainstCatalog(template.Footer, "page-footer", "页脚", rootChain, diagnostics);
+        ValidateBlocksAgainstCatalog(template.Blocks, rootChain, inGroup: false, diagnostics);
     }
 
-    private static void ValidateStructure(ReportTemplate template, List<RenderDiagnostic> diagnostics)
+    private static void ValidateStructure(
+        ReportTemplate template,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? rootChain,
+        List<RenderDiagnostic> diagnostics)
     {
-        ValidateBand(template.Header, "page-header", "页眉", diagnostics);
-        ValidateBand(template.Footer, "page-footer", "页脚", diagnostics);
+        ValidateBand(template.Header, "page-header", "页眉", mode, rootChain, diagnostics);
+        ValidateBand(template.Footer, "page-footer", "页脚", mode, rootChain, diagnostics);
 
         var seenBlockIds = new HashSet<string>(StringComparer.Ordinal);
-        ValidateStructureBlocks(template.Blocks, seenBlockIds, groupDepth: 0, diagnostics);
+        ValidateStructureBlocks(template.Blocks, seenBlockIds, groupDepth: 0, mode, rootChain, diagnostics);
     }
 
     private static void ValidateStructureBlocks(
         IReadOnlyList<ReportBlock> blocks,
         HashSet<string> seenBlockIds,
         int groupDepth,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? scopeChain,
         List<RenderDiagnostic> diagnostics)
     {
+        var inGroup = groupDepth > 0;
         foreach (var block in blocks)
         {
             if (string.IsNullOrWhiteSpace(block.BlockId))
@@ -57,12 +68,44 @@ internal static partial class TemplateValidator
 
             switch (block)
             {
+                case TitleBlock title:
+                    BandTemplateParser.TryParse(
+                        title.TextTemplate,
+                        title.BlockId,
+                        columnId: null,
+                        $"标题 '{title.Label}'",
+                        diagnostics,
+                        out _,
+                        TemplateRegionKind.BodyText,
+                        allowGroupNumber: inGroup,
+                        mode: mode,
+                        scopeChain: scopeChain);
+                    break;
+
+                case ParagraphBlock paragraph:
+                    BandTemplateParser.TryParse(
+                        paragraph.TextTemplate,
+                        paragraph.BlockId,
+                        columnId: null,
+                        $"段落 '{paragraph.Label}'",
+                        diagnostics,
+                        out _,
+                        TemplateRegionKind.BodyText,
+                        allowGroupNumber: inGroup,
+                        mode: mode,
+                        scopeChain: scopeChain);
+                    break;
+
                 case TableBlock table:
-                    ValidateTableStructure(table, diagnostics);
+                    ValidateTableStructure(table, mode, diagnostics);
+                    break;
+
+                case SignatureGridBlock signature:
+                    ValidateSignatureStructure(signature, inGroup, mode, scopeChain, diagnostics);
                     break;
 
                 case ImageBlock image:
-                    ValidateImageStructure(image, diagnostics);
+                    ValidateImageStructure(image, inGroup, mode, scopeChain, diagnostics);
                     break;
 
                 case CheckGroupBlock checkGroup:
@@ -70,13 +113,13 @@ internal static partial class TemplateValidator
                     break;
 
                 case GroupBlock group:
-                    ValidateGroupStructure(group, seenBlockIds, groupDepth, diagnostics);
+                    ValidateGroupStructure(group, seenBlockIds, groupDepth, mode, scopeChain, diagnostics);
                     break;
             }
         }
     }
 
-    private static void ValidateTableStructure(TableBlock table, List<RenderDiagnostic> diagnostics)
+    private static void ValidateTableStructure(TableBlock table, BindingMode mode, List<RenderDiagnostic> diagnostics)
     {
         if (table.Columns.Count == 0)
         {
@@ -100,6 +143,20 @@ internal static partial class TemplateValidator
             if (column.WidthWeight <= 0f)
             {
                 diagnostics.Add(SchemaError(table.BlockId, column.ColumnId, column.FieldKey, $"明细表列 '{column.ColumnId}' 的宽度权重必须大于 0。"));
+            }
+
+            if (column.AllowRowSplit && !string.IsNullOrWhiteSpace(column.ContinuationPrefixTemplate))
+            {
+                BandTemplateParser.TryParse(
+                    column.ContinuationPrefixTemplate,
+                    table.BlockId,
+                    column.ColumnId,
+                    $"明细表 '{table.Label}' 列 '{column.HeaderText}' 续行前缀",
+                    diagnostics,
+                    out _,
+                    TemplateRegionKind.TableContinuationPrefix,
+                    allowGroupNumber: false,
+                    mode: mode);
             }
         }
 
@@ -125,8 +182,105 @@ internal static partial class TemplateValidator
         }
     }
 
-    private static void ValidateImageStructure(ImageBlock image, List<RenderDiagnostic> diagnostics)
+    private static void ValidateSignatureStructure(
+        SignatureGridBlock signature,
+        bool inGroup,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? scopeChain,
+        List<RenderDiagnostic> diagnostics)
     {
+        if (!string.IsNullOrWhiteSpace(signature.HeaderTextTemplate))
+        {
+            BandTemplateParser.TryParse(
+                signature.HeaderTextTemplate,
+                signature.BlockId,
+                columnId: "header",
+                $"签字区 '{signature.Label}' 顶部声明",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: inGroup,
+                mode: mode,
+                scopeChain: scopeChain);
+        }
+
+        if (signature.Columns <= 0)
+        {
+            diagnostics.Add(SchemaError(signature.BlockId, null, null, $"签字区 '{signature.Label}' 的列数必须大于 0。"));
+        }
+
+        if (signature.FontSizePt <= 0f || !float.IsFinite(signature.FontSizePt))
+        {
+            diagnostics.Add(SchemaError(signature.BlockId, null, null, $"签字区 '{signature.Label}' 的字号必须大于 0 pt。"));
+        }
+
+        if (signature.LayoutMode == SignatureLayoutMode.SplitColumns)
+        {
+            if (signature.LeftColumnWeight <= 0f || !float.IsFinite(signature.LeftColumnWeight) ||
+                signature.RightColumnWeight <= 0f || !float.IsFinite(signature.RightColumnWeight))
+            {
+                diagnostics.Add(SchemaError(signature.BlockId, null, null, $"组合签字区 '{signature.Label}' 的左右列宽权重必须大于 0。"));
+            }
+
+            if (signature.LeftColumns <= 0 || signature.RightColumns <= 0)
+            {
+                diagnostics.Add(SchemaError(signature.BlockId, null, null, $"组合签字区 '{signature.Label}' 的左右栏列数必须大于 0。"));
+            }
+        }
+
+        var seenSlotIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var slot in signature.Slots)
+        {
+            if (string.IsNullOrWhiteSpace(slot.SlotId))
+            {
+                diagnostics.Add(SchemaError(signature.BlockId, null, null, $"签字区 '{signature.Label}' 存在 slotId 为空的签署项。"));
+                continue;
+            }
+
+            if (!seenSlotIds.Add(slot.SlotId))
+            {
+                diagnostics.Add(SchemaError(signature.BlockId, slot.SlotId, null, $"签字区 '{signature.Label}' 中 slotId '{slot.SlotId}' 重复。"));
+            }
+
+            if (slot.MinHeightMm <= 0f || !float.IsFinite(slot.MinHeightMm))
+            {
+                diagnostics.Add(SchemaError(signature.BlockId, slot.SlotId, null, $"签字格 '{slot.SlotId}' 的最小高度必须大于 0 mm。"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(slot.EntriesFieldKey) &&
+                (!string.IsNullOrWhiteSpace(slot.NameFieldKey) || !string.IsNullOrWhiteSpace(slot.DateFieldKey)))
+            {
+                diagnostics.Add(SchemaError(
+                    signature.BlockId,
+                    slot.SlotId,
+                    slot.EntriesFieldKey,
+                    $"签字格 '{slot.SlotId}' 不能同时配置多人记录集合与单人姓名/日期字段，请只保留一种绑定方式。"));
+            }
+        }
+    }
+
+    private static void ValidateImageStructure(
+        ImageBlock image,
+        bool inGroup,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? scopeChain,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (!string.IsNullOrWhiteSpace(image.CaptionTemplate))
+        {
+            BandTemplateParser.TryParse(
+                image.CaptionTemplate,
+                image.BlockId,
+                columnId: "caption",
+                $"图片 '{image.Label}' 图注",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: inGroup,
+                mode: mode,
+                scopeChain: scopeChain);
+        }
+
         var hasStatic = !string.IsNullOrWhiteSpace(image.ResourceKey);
         var hasField = !string.IsNullOrWhiteSpace(image.ResourceKeyField);
         if (!hasStatic && !hasField)
@@ -197,6 +351,8 @@ internal static partial class TemplateValidator
         GroupBlock group,
         HashSet<string> seenBlockIds,
         int groupDepth,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? scopeChain,
         List<RenderDiagnostic> diagnostics)
     {
         if (groupDepth + 1 > MaxGroupNestingDepth)
@@ -222,7 +378,47 @@ internal static partial class TemplateValidator
             diagnostics.Add(SchemaError(group.BlockId, null, group.DatasetKey, $"分组区块 '{group.Label}' 至少需要配置分组头、子区块或分组尾之一。"));
         }
 
-        ValidateStructureBlocks(group.Children, seenBlockIds, groupDepth + 1, diagnostics);
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? childChain = null;
+        if (scopeChain is not null && !string.IsNullOrWhiteSpace(group.DatasetKey))
+        {
+            scopeChain[0].TryGetValue(group.DatasetKey, out var ds);
+            var childScope = IndexFields(ds?.Children);
+            var list = new List<Dictionary<string, FieldDescriptor>>(scopeChain.Count + 1) { childScope };
+            list.AddRange(scopeChain);
+            childChain = list;
+        }
+
+        if (!string.IsNullOrWhiteSpace(group.HeaderTemplate))
+        {
+            BandTemplateParser.TryParse(
+                group.HeaderTemplate,
+                group.BlockId,
+                columnId: "header",
+                $"分组 '{group.Label}' 分组头",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: true,
+                mode: mode,
+                scopeChain: childChain);
+        }
+
+        if (!string.IsNullOrWhiteSpace(group.FooterTemplate))
+        {
+            BandTemplateParser.TryParse(
+                group.FooterTemplate,
+                group.BlockId,
+                columnId: "footer",
+                $"分组 '{group.Label}' 分组尾",
+                diagnostics,
+                out _,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: true,
+                mode: mode,
+                scopeChain: childChain);
+        }
+
+        ValidateStructureBlocks(group.Children, seenBlockIds, groupDepth + 1, mode, childChain, diagnostics);
     }
 
     private static void ValidateBlocksAgainstCatalog(
@@ -255,18 +451,7 @@ internal static partial class TemplateValidator
                     break;
 
                 case SignatureGridBlock signature:
-                    foreach (var slot in signature.Slots)
-                    {
-                        if (!string.IsNullOrWhiteSpace(slot.NameFieldKey))
-                        {
-                            ValidateScalarBinding(slot.NameFieldKey, null, signature.BlockId, slot.SlotId, scopeChain, inGroup, diagnostics);
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(slot.DateFieldKey))
-                        {
-                            ValidateScalarBinding(slot.DateFieldKey, null, signature.BlockId, slot.SlotId, scopeChain, inGroup, diagnostics);
-                        }
-                    }
+                    ValidateSignatureAgainstCatalog(signature, scopeChain, inGroup, diagnostics);
                     break;
 
                 case ImageBlock image:
@@ -280,6 +465,91 @@ internal static partial class TemplateValidator
                 case GroupBlock group:
                     ValidateGroupAgainstCatalog(group, scopeChain, diagnostics);
                     break;
+            }
+        }
+    }
+
+    private static void ValidateSignatureAgainstCatalog(
+        SignatureGridBlock signature,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>> scopeChain,
+        bool inGroup,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (!string.IsNullOrWhiteSpace(signature.HeaderTextTemplate))
+        {
+            ValidatePlaceholders(signature.HeaderTextTemplate, signature.BlockId, scopeChain, inGroup, diagnostics);
+        }
+
+        foreach (var slot in signature.Slots)
+        {
+            if (!string.IsNullOrWhiteSpace(slot.EntriesFieldKey))
+            {
+                if (!TryResolveScalarDescriptor(scopeChain, slot.EntriesFieldKey, out var dataset, out var traversedCollection))
+                {
+                    if (traversedCollection)
+                    {
+                        diagnostics.Add(new RenderDiagnostic
+                        {
+                            Severity = DiagnosticSeverity.Error,
+                            Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                            Stage = RenderStage.Schema,
+                            BlockId = signature.BlockId,
+                            ColumnId = slot.SlotId,
+                            FieldKey = slot.EntriesFieldKey,
+                            Message = $"签字格 '{slot.RoleTitle}' 的集合路径 '{slot.EntriesFieldKey}' 不能穿过其他集合字段。"
+                        });
+                    }
+                    else
+                    {
+                        diagnostics.Add(new RenderDiagnostic
+                        {
+                            Severity = DiagnosticSeverity.Error,
+                            Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                            Stage = RenderStage.Schema,
+                            BlockId = signature.BlockId,
+                            ColumnId = slot.SlotId,
+                            FieldKey = slot.EntriesFieldKey,
+                            Message = $"在字段目录中找不到签署记录集合 '{slot.EntriesFieldKey}'，请重新绑定。"
+                        });
+                    }
+                    continue;
+                }
+
+                if (dataset!.DataType != FieldDataType.Collection)
+                {
+                    diagnostics.Add(new RenderDiagnostic
+                    {
+                        Severity = DiagnosticSeverity.Error,
+                        Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                        Stage = RenderStage.Schema,
+                        BlockId = signature.BlockId,
+                        ColumnId = slot.SlotId,
+                        FieldKey = slot.EntriesFieldKey,
+                        Message = $"字段 '{slot.EntriesFieldKey}' 不是集合类型，不能用于多人签署记录绑定。"
+                    });
+                    continue;
+                }
+
+                var childScope = IndexFields(dataset.Children);
+                var entryNameKey = string.IsNullOrWhiteSpace(slot.EntryNameField) ? "name" : slot.EntryNameField;
+                var entryDateKey = string.IsNullOrWhiteSpace(slot.EntryDateField) ? "date" : slot.EntryDateField;
+                ValidateScalarBinding(entryNameKey, null, signature.BlockId, slot.SlotId, [childScope], inGroup: false, diagnostics);
+                if (!string.IsNullOrWhiteSpace(slot.EntryDepartmentField))
+                {
+                    ValidateScalarBinding(slot.EntryDepartmentField, null, signature.BlockId, slot.SlotId, [childScope], inGroup: false, diagnostics);
+                }
+                ValidateScalarBinding(entryDateKey, null, signature.BlockId, slot.SlotId, [childScope], inGroup: false, diagnostics);
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(slot.NameFieldKey))
+            {
+                ValidateScalarBinding(slot.NameFieldKey, null, signature.BlockId, slot.SlotId, scopeChain, inGroup, diagnostics);
+            }
+
+            if (!string.IsNullOrWhiteSpace(slot.DateFieldKey))
+            {
+                ValidateScalarBinding(slot.DateFieldKey, null, signature.BlockId, slot.SlotId, scopeChain, inGroup, diagnostics);
             }
         }
     }
@@ -405,11 +675,28 @@ internal static partial class TemplateValidator
         string blockId,
         IReadOnlyList<Dictionary<string, FieldDescriptor>> scopeChain,
         bool inGroup,
-        List<RenderDiagnostic> diagnostics)
+        List<RenderDiagnostic> diagnostics,
+        string? columnId = null)
     {
-        foreach (Match match in PlaceholderRegex().Matches(text))
+        if (!BandTemplateParser.TryParse(
+                text,
+                blockId,
+                columnId,
+                blockId,
+                diagnostics: null,
+                out var tokens,
+                TemplateRegionKind.BodyText,
+                allowGroupNumber: inGroup))
         {
-            ValidateScalarBinding(match.Groups[1].Value, null, blockId, null, scopeChain, inGroup, diagnostics);
+            return;
+        }
+
+        foreach (var token in tokens)
+        {
+            if (token.Kind == BandTokenKind.Field)
+            {
+                ValidateScalarBinding(token.Value, null, blockId, columnId, token.SelectScope(scopeChain), inGroup, diagnostics);
+            }
         }
     }
 
@@ -440,7 +727,7 @@ internal static partial class TemplateValidator
         }
     }
 
-    private static Dictionary<string, FieldDescriptor> IndexFields(IEnumerable<FieldDescriptor>? fields)
+    internal static Dictionary<string, FieldDescriptor> IndexFields(IEnumerable<FieldDescriptor>? fields)
     {
         var index = new Dictionary<string, FieldDescriptor>(StringComparer.Ordinal);
         if (fields is null)
@@ -505,6 +792,11 @@ internal static partial class TemplateValidator
 
         // 即使集合未声明 Children（为 null 或空列表），也按空目录严格校验每一列，避免绕过目录检查
         var children = IndexFields(dataset.Children);
+        if (!string.IsNullOrWhiteSpace(table.RowKeyField))
+        {
+            ValidateScalarBinding(table.RowKeyField, null, table.BlockId, null, [children], inGroup: false, diagnostics);
+        }
+
         foreach (var column in table.Columns)
         {
             if (string.Equals(column.FieldKey, "@rowNumber", StringComparison.Ordinal))
@@ -523,8 +815,11 @@ internal static partial class TemplateValidator
         string? columnId,
         IReadOnlyList<Dictionary<string, FieldDescriptor>> scopeChain,
         bool inGroup,
-        List<RenderDiagnostic> diagnostics)
+        List<RenderDiagnostic> diagnostics,
+        string? locationPrefix = null)
     {
+        var prefix = string.IsNullOrWhiteSpace(locationPrefix) ? string.Empty : $"{locationPrefix}：";
+
         if (inGroup && string.Equals(fieldKey, "@groupNumber", StringComparison.Ordinal))
         {
             return null;
@@ -542,7 +837,7 @@ internal static partial class TemplateValidator
                     BlockId = blockId,
                     ColumnId = columnId,
                     FieldKey = fieldKey,
-                    Message = $"标量绑定路径 '{fieldKey}' 不能穿过集合字段访问子字段，请改用明细表或分组作用域。"
+                    Message = $"{prefix}标量绑定路径 '{fieldKey}' 不能穿过集合字段访问子字段，请改用明细表或分组作用域。"
                 });
                 return null;
             }
@@ -555,7 +850,7 @@ internal static partial class TemplateValidator
                 BlockId = blockId,
                 ColumnId = columnId,
                 FieldKey = fieldKey,
-                Message = $"在字段目录中找不到绑定字段 '{fieldKey}'，请重新绑定。"
+                Message = $"{prefix}在字段目录中找不到绑定字段 '{fieldKey}'，请重新绑定。"
             });
             return null;
         }
@@ -570,7 +865,7 @@ internal static partial class TemplateValidator
                 BlockId = blockId,
                 ColumnId = columnId,
                 FieldKey = fieldKey,
-                Message = $"集合字段 '{fieldKey}' 不能绑定到标量控件。"
+                Message = $"{prefix}集合字段 '{fieldKey}' 不能绑定到标量控件。"
             });
             return null;
         }
@@ -586,7 +881,7 @@ internal static partial class TemplateValidator
                 BlockId = blockId,
                 ColumnId = columnId,
                 FieldKey = fieldKey,
-                Message = $"字段 '{fieldKey}' 的目录类型为 {descriptor.DataType}，不能应用数值格式。"
+                Message = $"{prefix}字段 '{fieldKey}' 的目录类型为 {descriptor.DataType}，不能应用数值格式。"
             });
         }
 
@@ -648,21 +943,81 @@ internal static partial class TemplateValidator
         return true;
     }
 
-    private static void ValidateBand(HeaderFooterBand? band, string bandId, string bandLabel, List<RenderDiagnostic> diagnostics)
+    private static void ValidateBand(
+        HeaderFooterBand? band,
+        string bandId,
+        string bandLabel,
+        BindingMode mode,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? rootChain,
+        List<RenderDiagnostic> diagnostics)
     {
         if (band is null)
         {
             return;
         }
 
-        if (band.HeightMm < 0f)
+        if (band.HeightMm < 0f || !float.IsFinite(band.HeightMm))
         {
             diagnostics.Add(SchemaError(bandId, null, null, $"{bandLabel}高度不能小于 0 mm。"));
         }
 
-        if (band.FontSizePt <= 0f)
+        if (band.FontSizePt <= 0f || !float.IsFinite(band.FontSizePt))
         {
             diagnostics.Add(SchemaError(bandId, null, null, $"{bandLabel}字号必须大于 0 pt。"));
+        }
+
+        foreach (var (columnId, sideName, _, rawText) in BandTemplateParser.EnumerateSegments(band))
+        {
+            BandTemplateParser.TryParse(
+                rawText,
+                bandId,
+                columnId,
+                $"{bandLabel}{sideName}",
+                diagnostics,
+                out _,
+                TemplateRegionKind.HeaderFooterBand,
+                allowGroupNumber: false,
+                mode: mode,
+                scopeChain: rootChain);
+        }
+    }
+
+    private static void ValidateBandAgainstCatalog(
+        HeaderFooterBand? band,
+        string bandId,
+        string bandLabel,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>> rootScopeChain,
+        List<RenderDiagnostic> diagnostics)
+    {
+        if (band is null)
+        {
+            return;
+        }
+
+        var scratch = new List<RenderDiagnostic>();
+        foreach (var (columnId, sideName, _, rawText) in BandTemplateParser.EnumerateSegments(band))
+        {
+            var regionLabel = $"{bandLabel}{sideName}";
+            if (!BandTemplateParser.TryParse(rawText, bandId, columnId, regionLabel, scratch, out var tokens))
+            {
+                continue;
+            }
+
+            foreach (var token in tokens)
+            {
+                if (token.Kind == BandTokenKind.Field)
+                {
+                    ValidateScalarBinding(
+                        token.Value,
+                        format: null,
+                        blockId: bandId,
+                        columnId: columnId,
+                        scopeChain: rootScopeChain,
+                        inGroup: false,
+                        diagnostics,
+                        locationPrefix: regionLabel);
+                }
+            }
         }
     }
 

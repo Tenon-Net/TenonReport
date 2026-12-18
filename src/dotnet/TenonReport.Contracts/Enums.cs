@@ -60,7 +60,15 @@ public enum DiagnosticCode
     MISSING_FONT_GLYPH,
     BLOCK_OVERFLOW_PAGE,
     RESOURCE_NOT_AUTHORIZED,
-    FONT_NOT_REGISTERED
+    FONT_NOT_REGISTERED,
+    UNDEFINED_FIELD
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum BindingMode
+{
+    Compatible,
+    Strict
 }
 
 [JsonConverter(typeof(CamelCaseEnumConverter))]
@@ -71,4 +79,20 @@ public enum FieldDataType
     Date,
     Boolean,
     Collection
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum SignatureLayoutMode
+{
+    Grid,
+    SplitColumns
+}
+
+[JsonConverter(typeof(CamelCaseEnumConverter))]
+public enum SignatureSlotPlacement
+{
+    Auto,
+    Top,
+    Left,
+    Right
 }

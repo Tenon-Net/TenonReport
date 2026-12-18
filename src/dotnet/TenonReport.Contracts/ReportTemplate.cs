@@ -133,6 +133,12 @@ public sealed record SignatureSlot
     public string? NameFieldKey { get; init; }
     public string? DateFieldKey { get; init; }
     public float MinHeightMm { get; init; } = 24f;
+    public string? EntriesFieldKey { get; init; }
+    public string? EntryNameField { get; init; }
+    public string? EntryDepartmentField { get; init; }
+    public string? EntryDateField { get; init; }
+    public string? BlankHint { get; init; }
+    public SignatureSlotPlacement Placement { get; init; } = SignatureSlotPlacement.Auto;
 }
 
 public sealed record SignatureGridBlock : ReportBlock
@@ -141,6 +147,12 @@ public sealed record SignatureGridBlock : ReportBlock
     public float FontSizePt { get; init; } = 9.5f;
     public KeepTogetherMode KeepTogether { get; init; } = KeepTogetherMode.Required;
     public IReadOnlyList<SignatureSlot> Slots { get; init; } = [];
+    public SignatureLayoutMode LayoutMode { get; init; } = SignatureLayoutMode.Grid;
+    public string? HeaderTextTemplate { get; init; }
+    public float LeftColumnWeight { get; init; } = 1f;
+    public float RightColumnWeight { get; init; } = 1f;
+    public int LeftColumns { get; init; } = 1;
+    public int RightColumns { get; init; } = 1;
 }
 
 /// <summary>受控图片区块：只能通过宿主在 RenderRequest.Resources 中授权的资源键加载位图。</summary>

@@ -48,12 +48,22 @@ internal sealed class LayoutPage
     }
 }
 
+internal sealed record LayoutWatermark(
+    IReadOnlyList<MeasuredLine> Lines,
+    float FontSizePt,
+    float AngleDegrees,
+    float Opacity,
+    string ColorHex,
+    bool RepeatTile);
+
 internal sealed class LayoutDocument
 {
     public IReadOnlyList<LayoutPage> Pages { get; }
+    public LayoutWatermark? Watermark { get; }
 
-    public LayoutDocument(IReadOnlyList<LayoutPage> pages)
+    public LayoutDocument(IReadOnlyList<LayoutPage> pages, LayoutWatermark? watermark = null)
     {
         Pages = pages;
+        Watermark = watermark;
     }
 }

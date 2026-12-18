@@ -31,6 +31,10 @@ internal sealed class SkiaPdfRenderer
                     DrawRects(canvas, page.Rects);
                     DrawImages(canvas, page.Images);
                     DrawTextLines(canvas, page.TextLines, subsetTypefaces);
+                    if (document.Watermark is not null)
+                    {
+                        DrawWatermark(canvas, page, document.Watermark, subsetTypefaces);
+                    }
 
                     pdfDoc.EndPage();
                 }
@@ -57,24 +61,15 @@ internal sealed class SkiaPdfRenderer
         {
             foreach (var textLine in page.TextLines)
             {
-                foreach (var run in textLine.Line.Runs)
-                {
-                    if (string.IsNullOrEmpty(run.Text))
-                    {
-                        continue;
-                    }
+                CollectLineCodePoints(textLine.Line, usedCodePointsByFace);
+            }
+        }
 
-                    if (!usedCodePointsByFace.TryGetValue(run.Face, out var set))
-                    {
-                        set = [];
-                        usedCodePointsByFace[run.Face] = set;
-                    }
-
-                    foreach (var rune in run.Text.EnumerateRunes())
-                    {
-                        set.Add(rune.Value);
-                    }
-                }
+        if (document.Watermark is not null)
+        {
+            foreach (var line in document.Watermark.Lines)
+            {
+                CollectLineCodePoints(line, usedCodePointsByFace);
             }
         }
 
@@ -96,6 +91,28 @@ internal sealed class SkiaPdfRenderer
         }
 
         return subsetMap;
+    }
+
+    private static void CollectLineCodePoints(Text.MeasuredLine line, Dictionary<RegisteredFontFace, HashSet<int>> usedCodePointsByFace)
+    {
+        foreach (var run in line.Runs)
+        {
+            if (string.IsNullOrEmpty(run.Text))
+            {
+                continue;
+            }
+
+            if (!usedCodePointsByFace.TryGetValue(run.Face, out var set))
+            {
+                set = [];
+                usedCodePointsByFace[run.Face] = set;
+            }
+
+            foreach (var rune in run.Text.EnumerateRunes())
+            {
+                set.Add(rune.Value);
+            }
+        }
     }
 
     private static void DrawRects(SKCanvas canvas, IReadOnlyList<LayoutRect> rects)
@@ -206,6 +223,76 @@ internal sealed class SkiaPdfRenderer
                 canvas.DrawText(run.Text, cursorX, item.BaselineY, SKTextAlign.Left, skFont, paint);
                 cursorX += run.WidthPt;
             }
+        }
+    }
+
+    private static void DrawWatermark(
+        SKCanvas canvas,
+        LayoutPage page,
+        LayoutWatermark watermark,
+        Dictionary<RegisteredFontFace, SKTypeface> subsetTypefaces)
+    {
+        if (watermark.Lines.Count == 0)
+        {
+            return;
+        }
+
+        var baseColor = SKColor.TryParse(watermark.ColorHex, out var parsed)
+            ? parsed
+            : new SKColor(0x6B, 0x72, 0x80);
+        var alpha = (byte)Math.Clamp((int)Math.Round(watermark.Opacity * 255f), 1, 255);
+        var color = baseColor.WithAlpha(alpha);
+
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Fill,
+            Color = color,
+            IsAntialias = true
+        };
+
+        var lineHeight = watermark.FontSizePt * 1.25f;
+        var totalHeight = watermark.Lines.Count * lineHeight;
+        var centerYs = watermark.RepeatTile
+            ? new[] { page.HeightPt * 0.22f, page.HeightPt * 0.50f, page.HeightPt * 0.78f }
+            : new[] { page.HeightPt * 0.50f };
+
+        foreach (var centerY in centerYs)
+        {
+            canvas.Save();
+            canvas.Translate(page.WidthPt / 2f, centerY);
+            canvas.RotateDegrees(watermark.AngleDegrees);
+
+            var topY = -totalHeight / 2f;
+            for (var i = 0; i < watermark.Lines.Count; i++)
+            {
+                var line = watermark.Lines[i];
+                var baselineY = topY + i * lineHeight + watermark.FontSizePt;
+                var cursorX = -line.WidthPt / 2f;
+
+                foreach (var run in line.Runs)
+                {
+                    if (string.IsNullOrEmpty(run.Text))
+                    {
+                        continue;
+                    }
+
+                    var typeface = subsetTypefaces.TryGetValue(run.Face, out var subset)
+                        ? subset
+                        : run.Face.Typeface;
+
+                    using var skFont = new SKFont(typeface, watermark.FontSizePt)
+                    {
+                        Edging = SKFontEdging.Antialias,
+                        Subpixel = true,
+                        Embolden = false
+                    };
+
+                    canvas.DrawText(run.Text, cursorX, baselineY, SKTextAlign.Left, skFont, paint);
+                    cursorX += run.WidthPt;
+                }
+            }
+
+            canvas.Restore();
         }
     }
 }
