@@ -62,6 +62,18 @@ describe('HistoryManager', () => {
     expect(history.canRedo).toBe(false);
     expect(history.current).toEqual({ n: 10 });
   });
+
+  it('caps past history length at maxHistory', () => {
+    const history = new HistoryManager({ n: 0 }, 800, 3);
+    history.push({ n: 1 });
+    history.push({ n: 2 });
+    history.push({ n: 3 });
+    history.push({ n: 4 });
+    expect(history.undo()).toEqual({ n: 3 });
+    expect(history.undo()).toEqual({ n: 2 });
+    expect(history.undo()).toEqual({ n: 1 });
+    expect(history.canUndo).toBe(false);
+  });
 });
 
 describe('createRequestSequencer', () => {

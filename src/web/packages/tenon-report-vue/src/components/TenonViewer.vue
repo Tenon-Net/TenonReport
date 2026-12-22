@@ -19,16 +19,23 @@ import {
   type ViewerArtifactState,
   type ViewerCriteriaSnapshot,
 } from '../types';
+import { downloadBlobAsFile } from '../utils';
 
 const props = withDefaults(
   defineProps<{
+    /** 当前展示的制品元数据；为 `null` 时显示空状态。 */
     artifact: ViewerArtifactState | null;
     /** 宿主已授权获取的同一份 PDF 原始字节：预览、下载、打印都使用它。 */
     pdfBytes: Uint8Array | null;
+    /** 当前表单/模板对应的待应用条件快照，用于判断当前预览是否已过期。 */
     pendingCriteria?: ViewerCriteriaSnapshot | null;
+    /** 本次渲染返回的诊断警告或错误列表。 */
     diagnostics?: RenderDiagnostic[];
+    /** 是否正在请求生成新预览。 */
     loading?: boolean;
+    /** 宿主传入的 `pdfjs-dist` worker 脚本地址（组件包不内置 1MB+ worker 文件）。 */
     workerSrc?: string;
+    /** 是否隐藏底部的诊断提示栏。 */
     hideDiagnostics?: boolean;
   }>(),
   {
@@ -41,9 +48,17 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  /** 用户触发原始 PDF 下载时发出。 */
   (e: 'download', artifactId: string): void;
+  /** 用户触发隐藏 iframe 系统打印时发出。 */
   (e: 'print', artifactId: string): void;
+  /** 用户点击诊断条目时发出，便于宿主联动定位控件。 */
   (e: 'select-diagnostic', diagnostic: RenderDiagnostic): void;
+}>();
+
+defineSlots<{
+  /** 工具栏右侧附加操作插槽，`stale` 表示当前预览结果已过期。 */
+  'extra-actions'?: (props: { stale: boolean }) => unknown;
 }>();
 
 const ZOOM_OPTIONS = [0.75, 1, 1.25, 1.5].map((z) => ({
@@ -160,6 +175,10 @@ async function renderCurrentPage(): Promise<void> {
 
   try {
     const page = await doc.getPage(pageNumber);
+    if (token !== renderToken) {
+      return;
+    }
+
     const ratio = window.devicePixelRatio || 1;
     const viewport = page.getViewport({ scale: zoom.value * CSS_PX_PER_PT * ratio });
     canvas.width = Math.floor(viewport.width);
@@ -174,7 +193,7 @@ async function renderCurrentPage(): Promise<void> {
       renderedPage.value = pageNumber;
     }
   } catch (error) {
-    if ((error as { name?: string }).name === 'RenderingCancelledException') {
+    if ((error as { name?: string }).name === 'RenderingCancelledException' || token !== renderToken) {
       return;
     }
 
@@ -191,9 +210,9 @@ function goToPage(page: number): void {
   pageInput.value = currentPage.value;
 }
 
-function onPageInput(): void {
-  if (pageInput.value !== null && Number.isFinite(pageInput.value)) {
-    goToPage(pageInput.value);
+function onPageInput(value: number | null): void {
+  if (value !== null && Number.isFinite(value)) {
+    goToPage(value);
   }
 }
 
@@ -215,14 +234,7 @@ function downloadOriginal(): void {
     return;
   }
 
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = props.artifact.fileName ?? `${props.artifact.artifactId}.pdf`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadBlobAsFile(blob, props.artifact.fileName ?? `${props.artifact.artifactId}.pdf`);
   emit('download', props.artifact.artifactId);
 }
 
@@ -674,5 +686,8 @@ onBeforeUnmount(() => {
   border: 0;
   opacity: 0;
   pointer-events: none;
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 </style>

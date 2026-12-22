@@ -17,15 +17,23 @@ import type {
   TitleBlock,
 } from './types';
 
+/** 通用纸张尺寸预设定义（尺寸单位均为毫米 mm）。 */
 export interface PageSizePreset {
+  /** 预设唯一键。 */
   key: string;
+  /** 下拉菜单完整显示文本。 */
   label: string;
+  /** 紧凑按钮或标签短文本。 */
   shortLabel: string;
+  /** 纸张宽度（mm）。 */
   widthMm: number;
+  /** 纸张高度（mm）。 */
   heightMm: number;
+  /** 可选推荐单侧边距上限（mm），应用预设时若当前边距超过该值将被截断至该上限。 */
   recommendedMarginMm?: number;
 }
 
+/** 内置通用纸张规格预设列表（A4 / A5 / B5 / 常见卡片尺寸）。 */
 export const PAGE_SIZE_PRESETS: readonly PageSizePreset[] = [
   { key: 'a4', label: 'A4（210 × 297 mm）', shortLabel: 'A4', widthMm: 210, heightMm: 297 },
   { key: 'a5', label: 'A5（148 × 210 mm）', shortLabel: 'A5', widthMm: 148, heightMm: 210, recommendedMarginMm: 10 },
@@ -35,6 +43,7 @@ export const PAGE_SIZE_PRESETS: readonly PageSizePreset[] = [
   { key: 'card-80x60', label: '短票（80 × 60 mm）', shortLabel: '80×60', widthMm: 80, heightMm: 60, recommendedMarginMm: 4 },
 ];
 
+/** 根据当前页面宽高匹配内置预设键；无匹配项时返回 `'custom'`。 */
 export function detectPageSizePresetKey(page: Pick<PageSettings, 'widthMm' | 'heightMm'>): string {
   const matched = PAGE_SIZE_PRESETS.find(
     (p) => Math.abs(p.widthMm - page.widthMm) < 0.05 && Math.abs(p.heightMm - page.heightMm) < 0.05,
@@ -42,7 +51,7 @@ export function detectPageSizePresetKey(page: Pick<PageSettings, 'widthMm' | 'he
   return matched ? matched.key : 'custom';
 }
 
-/** 应用通用纸张尺寸预设；当既有边距对目标小尺寸过宽（单侧超过目标短边 15%）时自动收敛到推荐安全边距。 */
+/** 应用通用纸张尺寸预设；当预设定义了 `recommendedMarginMm` 时，将四周边距按该值作为上限截断收敛。 */
 export function applyPageSizePreset(page: PageSettings, presetKey: string): PageSettings {
   const preset = PAGE_SIZE_PRESETS.find((p) => p.key === presetKey);
   if (!preset) {
@@ -75,6 +84,7 @@ export function newId(prefix: string): string {
   return `${prefix}-${random}${counter.toString(36)}`;
 }
 
+/** 创建一个带默认 A4 纵向边距的空白报表模板。 */
 export function createBlankA4Template(templateKey: string, name: string, fontKey = 'default-cjk'): ReportTemplate {
   return {
     schemaVersion: '1.0',
@@ -94,6 +104,7 @@ export function createBlankA4Template(templateKey: string, name: string, fontKey
   };
 }
 
+/** 创建一个默认居中的标题区块。 */
 export function createTitleBlock(text = '报表标题'): TitleBlock {
   return {
     kind: 'title',
@@ -107,6 +118,7 @@ export function createTitleBlock(text = '报表标题'): TitleBlock {
   };
 }
 
+/** 创建一个支持占位符与自动折行的段落区块。 */
 export function createParagraphBlock(text = '在此输入段落，可用 {{字段标识}} 插入字段值。'): ParagraphBlock {
   return {
     kind: 'paragraph',
@@ -119,6 +131,7 @@ export function createParagraphBlock(text = '在此输入段落，可用 {{字�
   };
 }
 
+/** 创建一个默认两列的主表字段网格区块。 */
 export function createFieldGridBlock(): FieldGridBlock {
   return {
     kind: 'fieldGrid',
@@ -129,6 +142,7 @@ export function createFieldGridBlock(): FieldGridBlock {
   };
 }
 
+/** 创建一个默认三列不可拆分的签字区区块。 */
 export function createSignatureGridBlock(): SignatureGridBlock {
   return {
     kind: 'signatureGrid',
@@ -144,6 +158,7 @@ export function createSignatureGridBlock(): SignatureGridBlock {
   };
 }
 
+/** 创建一个包含顶部通栏与左右分栏的组合签字区区块。 */
 export function createSplitSignatureGridBlock(): SignatureGridBlock {
   return {
     kind: 'signatureGrid',
@@ -166,6 +181,7 @@ export function createSplitSignatureGridBlock(): SignatureGridBlock {
   };
 }
 
+/** 创建一个受控静态图片区块。 */
 export function createImageBlock(resourceKey = 'diagram-key'): ImageBlock {
   return {
     kind: 'image',
@@ -180,6 +196,7 @@ export function createImageBlock(resourceKey = 'diagram-key'): ImageBlock {
   };
 }
 
+/** 创建一个 Code 128 一维矢量条码区块。 */
 export function createBarcodeBlock(fieldKey = ''): BarcodeBlock {
   const trimmed = fieldKey.trim();
   return {
@@ -198,6 +215,7 @@ export function createBarcodeBlock(fieldKey = ''): BarcodeBlock {
   };
 }
 
+/** 创建一个 QR 二维矢量码区块。 */
 export function createQrCodeBlock(fieldKey = ''): BarcodeBlock {
   const trimmed = fieldKey.trim();
   return {
@@ -217,6 +235,7 @@ export function createQrCodeBlock(fieldKey = ''): BarcodeBlock {
   };
 }
 
+/** 创建一个矢量勾选组区块。 */
 export function createCheckGroupBlock(fieldKey = ''): CheckGroupBlock {
   return {
     kind: 'checkGroup',
@@ -260,6 +279,7 @@ export function createGroupFromCollection(collection: FieldDescriptor): GroupBlo
   };
 }
 
+/** 由目录中的集合子字段创建明细表列定义。 */
 export function createColumnFromField(field: FieldDescriptor): TableColumn {
   const isNumber = field.dataType === 'number';
   const decimals = field.decimals;
@@ -277,6 +297,7 @@ export function createColumnFromField(field: FieldDescriptor): TableColumn {
   };
 }
 
+/** 创建绑定系统行号 `@rowNumber` 的序号列定义。 */
 export function createRowNumberColumn(): TableColumn {
   return {
     columnId: 'col-seq',
@@ -333,6 +354,7 @@ export function addScalarFieldToTemplate(
   return { template: next, blockId: grid.blockId };
 }
 
+/** 在数组内将指定下标元素向前（-1）或向后（+1）移动一位；越界时返回 `false`。 */
 export function moveItem<T>(items: T[], index: number, delta: -1 | 1): boolean {
   const target = index + delta;
   if (index < 0 || index >= items.length || target < 0 || target >= items.length) {
@@ -344,6 +366,7 @@ export function moveItem<T>(items: T[], index: number, delta: -1 | 1): boolean {
   return true;
 }
 
+/** 区块在模板树（含嵌套分组）中的定位信息。 */
 export interface BlockLocation {
   block: ReportBlock;
   siblings: ReportBlock[];
@@ -351,6 +374,7 @@ export interface BlockLocation {
   ancestorGroups: GroupBlock[];
 }
 
+/** 递归查找指定 `blockId` 在区块树中的位置及其祖先分组链。 */
 export function findBlockLocation(
   blocks: ReportBlock[],
   blockId: string | null,
@@ -377,6 +401,7 @@ export function findBlockLocation(
   return undefined;
 }
 
+/** 在模板中按 `blockId` 查找对应区块。 */
 export function findBlock(template: ReportTemplate, blockId: string | null): ReportBlock | undefined {
   return findBlockLocation(template.blocks, blockId)?.block;
 }

@@ -1,43 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, toRaw, watch } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import {
   NButton,
-  NButtonGroup,
-  NDivider,
-  NEmpty,
-  NIcon,
   NInput,
   NInputNumber,
   NSelect,
   NSwitch,
   NTag,
-  NTooltip,
 } from 'naive-ui';
+import { useScopedCatalog } from '../composables/useScopedCatalog';
+import { useTemplateHistory } from '../composables/useTemplateHistory';
+import AlignButtonGroup from './designer/AlignButtonGroup.vue';
+import BandInspector from './designer/BandInspector.vue';
+import DesignerCanvas from './designer/DesignerCanvas.vue';
+import DesignerLeftPanel from './designer/DesignerLeftPanel.vue';
+import DesignerToolbar from './designer/DesignerToolbar.vue';
 import {
-  AddOutline,
-  ArrowDownOutline,
-  ArrowRedoOutline,
-  ArrowUndoOutline,
-  ArrowUpOutline,
-  BarcodeOutline,
-  CheckboxOutline,
-  CloudUploadOutline,
-  CopyOutline,
-  CreateOutline,
-  DocumentOutline,
-  DocumentTextOutline,
-  GridOutline,
-  ImageOutline,
-  LayersOutline,
-  ListOutline,
-  PlayOutline,
-  QrCodeOutline,
-  ReaderOutline,
-  SaveOutline,
-  SearchOutline,
-  TrashOutline,
-} from '@vicons/ionicons5';
-import { HistoryManager } from '../history';
+  BAND_SIDE_SHORT,
+  BLOCK_KIND_LABEL,
+  FIELD_DRAG_TYPE,
+  MARGIN_FIELDS,
+  type BandName,
+  type BandSideKey,
+} from './designer/designerConstants';
 import {
   PAGE_SIZE_PRESETS,
   addScalarFieldToTemplate,
@@ -46,18 +31,16 @@ import {
   createCheckGroupBlock,
   createColumnFromField,
   createFieldGridBlock,
-  createGroupFromCollection,
   createImageBlock,
   createParagraphBlock,
   createQrCodeBlock,
-  createSignatureGridBlock,
+  createRowNumberColumn,
   createTableFromCollection,
-  createTitleBlock,
   detectPageSizePresetKey,
+  findBlock,
   findBlockLocation,
   moveItem,
   newId,
-  resolveScopedCatalogFields,
 } from '../templateOps';
 import type {
   BarcodeBlock,
@@ -81,23 +64,35 @@ import type {
   SignatureSlotPlacement,
   TableBlock,
   TableColumn,
-  TextAlign,
   TitleBlock,
 } from '../types';
+import { testIdProps } from '../utils';
 
 const props = withDefaults(
   defineProps<{
+    /** 当前编辑中的报表模板对象（双向绑定）。 */
     template: ReportTemplate;
+    /** 宿主提供的字段目录，用于字段拖拽与绑定下拉选项。 */
     catalog: DataCatalog;
+    /** 最近一次预览或静态校验返回的诊断条目。 */
     diagnostics?: RenderDiagnostic[];
+    /** 设计器预览时可选的虚构样例清单。 */
     samples?: Array<{ key: string; label: string }>;
+    /** 当前选中的样例键（双向绑定）。 */
     selectedSampleKey?: string;
+    /** 当前草稿修订号，仅用于工具栏状态展示。 */
     revision?: number;
+    /** 是否处于保存/发布/打开中，用于禁用操作按钮。 */
     saving?: boolean;
+    /** 是否正在生成预览。 */
     previewing?: boolean;
+    /** 是否只读展示（禁用编辑与保存）。 */
     readonly?: boolean;
+    /** 布局模式：纯设计、左右分屏或纯预览。 */
     viewMode?: 'design' | 'split' | 'preview';
+    /** 宿主自行提供创建/复制入口时隐藏组件内置的新建与复制按钮。 */
     hideCreateActions?: boolean;
+    /** 宿主当前的预览绑定校验策略，仅用于状态徽章展示。 */
     bindingMode?: BindingMode;
   }>(),
   {
@@ -115,43 +110,43 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  /** 模板发生编辑、撤销或重做时发出最新快照。 */
   (e: 'update:template', value: ReportTemplate): void;
+  /** 切换预览样例时发出。 */
   (e: 'update:selectedSampleKey', value: string): void;
+  /** 请求宿主保存草稿时发出。 */
   (e: 'save'): void;
+  /** 请求宿主发布模板版本时发出。 */
   (e: 'publish'): void;
+  /** 请求宿主渲染当前预览时发出。 */
   (e: 'preview'): void;
+  /** 点击内置新建空白模板按钮时发出。 */
   (e: 'create-blank'): void;
+  /** 点击内置复制当前模板按钮时发出。 */
   (e: 'duplicate'): void;
 }>();
 
-const FIELD_DRAG_TYPE = 'application/x-tenon-field';
-const BLOCK_KIND_LABEL: Record<ReportBlock['kind'], string> = {
-  title: '标题',
-  paragraph: '段落',
-  fieldGrid: '主表字段',
-  table: '明细表',
-  signatureGrid: '签字区',
-  image: '图片',
-  checkGroup: '勾选组',
-  group: '分组',
-  barcode: '条码',
-};
-
-const history = new HistoryManager<ReportTemplate>(props.template);
-const canUndo = ref(false);
-const canRedo = ref(false);
-let lastEmitted: ReportTemplate | null = null;
+defineSlots<{
+  /** 工具栏左侧插槽（如宿主的模板选择器与新建弹窗）。 */
+  'toolbar-left'?: () => unknown;
+  /** 工具栏中间插槽（如设计/分屏/预览切换器）。 */
+  'toolbar-center'?: () => unknown;
+  /** 分屏与预览模式下右侧的 PDF 预览容器插槽。 */
+  'preview-pane'?: () => unknown;
+}>();
 
 const leftTab = ref<'fields' | 'structure'>('fields');
 const fieldSearch = ref('');
 const selectedBlockId = ref<string | null>(null);
 const selectedColumnId = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
-
-function syncFlags(): void {
-  canUndo.value = history.canUndo;
-  canRedo.value = history.canRedo;
-}
+const slotBindingModeDraft = ref<Record<string, 'single' | 'collection'>>({});
+const activeHeaderSide = ref<BandSideKey>('leftText');
+const activeFooterSide = ref<BandSideKey>('leftText');
+const focusedBandTarget = ref<string | null>(null);
+const bandSelectionMap = ref<Record<string, { start: number; end: number }>>({});
+const headerInsertField = ref<string | null>(null);
+const footerInsertField = ref<string | null>(null);
 
 function ensureSelectionValid(): void {
   const loc = findBlockLocation(props.template.blocks, selectedBlockId.value);
@@ -167,61 +162,45 @@ function ensureSelectionValid(): void {
   }
 }
 
-watch(
-  () => props.template,
-  (next) => {
-    if (toRaw(next) === lastEmitted) {
-      ensureSelectionValid();
-      return;
-    }
-
-    history.reset(next);
-    syncFlags();
-    ensureSelectionValid();
+const { history, canUndo, canRedo, apply, commit, editBlock, undo, redo } = useTemplateHistory({
+  getTemplate: () => props.template,
+  isReadonly: () => props.readonly,
+  onEmit: (next) => emit('update:template', next),
+  onAfterChange: ensureSelectionValid,
+  onExternalReset: () => {
+    slotBindingModeDraft.value = {};
+    bandSelectionMap.value = {};
+    focusedBandTarget.value = null;
   },
-);
+});
 
-function apply(next: ReportTemplate, coalesceKey?: string): void {
-  if (props.readonly) {
-    return;
-  }
-
-  history.push(next, coalesceKey);
-  lastEmitted = next;
-  emit('update:template', next);
-  syncFlags();
-}
-
-function commit(mutator: (draft: ReportTemplate) => void, coalesceKey?: string): void {
-  const draft = history.current;
-  mutator(draft);
-  apply(draft, coalesceKey);
-}
-
-function undo(): void {
-  const previous = history.undo();
-  if (previous) {
-    lastEmitted = previous;
-    emit('update:template', previous);
-    syncFlags();
-    ensureSelectionValid();
-  }
-}
-
-function redo(): void {
-  const next = history.redo();
-  if (next) {
-    lastEmitted = next;
-    emit('update:template', next);
-    syncFlags();
-    ensureSelectionValid();
-  }
-}
+const {
+  selectedBlock,
+  scalarFields,
+  collectionFields,
+  filteredScalarFields,
+  filteredCollectionFields,
+  scopedScalarFields,
+  scopedCollectionFields,
+  datasetChildren,
+  groupChildrenFields,
+  flatTreeBlocks,
+  errorBlockIds,
+  warningBlockIds,
+  errorColumnKeys,
+  warningColumnKeys,
+  errorCount,
+  warningCount,
+} = useScopedCatalog({
+  getTemplate: () => props.template,
+  getCatalog: () => props.catalog,
+  getDiagnostics: () => props.diagnostics,
+  selectedBlockId,
+  fieldSearch,
+});
 
 // ───────────── 选择与派生数据 ─────────────
 
-const selectedLocation = computed(() => findBlockLocation(props.template.blocks, selectedBlockId.value) ?? null);
-const selectedBlock = computed(() => selectedLocation.value?.block ?? null);
 const selText = computed<TitleBlock | ParagraphBlock | null>(() => {
   const b = selectedBlock.value;
   return b && (b.kind === 'title' || b.kind === 'paragraph') ? b : null;
@@ -238,32 +217,6 @@ const selBarcode = computed<BarcodeBlock | null>(() => (selectedBlock.value?.kin
 const selColumn = computed<TableColumn | null>(
   () => selTable.value?.columns.find((c) => c.columnId === selectedColumnId.value) ?? null,
 );
-
-const scalarFields = computed(() => props.catalog.fields.filter((f) => f.dataType !== 'collection'));
-const collectionFields = computed(() => props.catalog.fields.filter((f) => f.dataType === 'collection'));
-
-const filteredScalarFields = computed(() => {
-  const q = fieldSearch.value.trim().toLowerCase();
-  if (!q) {
-    return scalarFields.value;
-  }
-  return scalarFields.value.filter(
-    (f) => f.label.toLowerCase().includes(q) || f.fieldKey.toLowerCase().includes(q),
-  );
-});
-
-const filteredCollectionFields = computed(() => {
-  const q = fieldSearch.value.trim().toLowerCase();
-  if (!q) {
-    return collectionFields.value;
-  }
-  return collectionFields.value.filter(
-    (f) =>
-      f.label.toLowerCase().includes(q) ||
-      f.fieldKey.toLowerCase().includes(q) ||
-      (f.children ?? []).some((c) => c.label.toLowerCase().includes(q) || c.fieldKey.toLowerCase().includes(q)),
-  );
-});
 
 const sampleOptions = computed(() => props.samples.map((s) => ({ label: s.label, value: s.key })));
 const orientationOptions = [
@@ -323,7 +276,6 @@ const signatureBindingModeOptions = [
   { label: '单人字段 / 留白', value: 'single' },
   { label: '多人记录集合', value: 'collection' },
 ];
-const slotBindingModeDraft = ref<Record<string, 'single' | 'collection'>>({});
 const scopedScalarOptions = computed(() =>
   scopedScalarFields.value.map((f) => ({ label: `${f.label}（${f.fieldKey}）`, value: f.fieldKey })),
 );
@@ -378,78 +330,6 @@ function groupKeyFieldOptions(group: GroupBlock) {
 function optNum(value: number | null): number | undefined {
   return value === null || !Number.isFinite(value) ? undefined : Math.max(0, Math.min(10, Math.trunc(value)));
 }
-
-/** 当前选中区块所在词法作用域对应的候选字段（分组内优先展示本分组字段 + 外层标量）。 */
-const scopedCatalogFields = computed<FieldDescriptor[]>(() => {
-  const ancestors = selectedLocation.value?.ancestorGroups ?? [];
-  return resolveScopedCatalogFields(props.catalog, ancestors);
-});
-const scopedScalarFields = computed<FieldDescriptor[]>(() => {
-  const local = scopedCatalogFields.value.filter((f) => f.dataType !== 'collection');
-  const seen = new Set(local.map((f) => f.fieldKey));
-  return [...local, ...scalarFields.value.filter((f) => !seen.has(f.fieldKey))];
-});
-const scopedCollectionFields = computed<FieldDescriptor[]>(() =>
-  scopedCatalogFields.value.filter((f) => f.dataType === 'collection'),
-);
-
-function datasetChildren(table: TableBlock): FieldDescriptor[] {
-  const loc = findBlockLocation(props.template.blocks, table.blockId);
-  const scopeFields = resolveScopedCatalogFields(props.catalog, loc?.ancestorGroups ?? []);
-  return scopeFields.find((f) => f.fieldKey === table.datasetKey)?.children ?? [];
-}
-
-function groupChildrenFields(group: GroupBlock): FieldDescriptor[] {
-  const loc = findBlockLocation(props.template.blocks, group.blockId);
-  const scopeFields = resolveScopedCatalogFields(props.catalog, loc?.ancestorGroups ?? []);
-  return scopeFields.find((f) => f.fieldKey === group.datasetKey)?.children ?? [];
-}
-
-/** 文档结构树的扁平展示项（含分组内嵌套子区块，按缩进层级展示）。 */
-interface FlatTreeBlock {
-  block: ReportBlock;
-  depth: number;
-  index: number;
-  siblingCount: number;
-}
-
-function flattenBlocks(blocks: ReportBlock[], depth = 0): FlatTreeBlock[] {
-  const result: FlatTreeBlock[] = [];
-  blocks.forEach((block, index) => {
-    result.push({ block, depth, index, siblingCount: blocks.length });
-    if (block.kind === 'group') {
-      result.push(...flattenBlocks(block.children, depth + 1));
-    }
-  });
-  return result;
-}
-
-const flatTreeBlocks = computed(() => flattenBlocks(props.template.blocks));
-
-const errorBlockIds = computed(
-  () => new Set(props.diagnostics.filter((d) => d.severity === 'error' && d.blockId).map((d) => d.blockId as string)),
-);
-const errorColumnKeys = computed(
-  () =>
-    new Set(
-      props.diagnostics
-        .filter((d) => d.severity === 'error' && d.blockId && d.columnId)
-        .map((d) => `${d.blockId}:${d.columnId}`),
-    ),
-);
-const errorCount = computed(() => props.diagnostics.filter((d) => d.severity === 'error').length);
-const warningBlockIds = computed(
-  () => new Set(props.diagnostics.filter((d) => d.severity === 'warning' && d.blockId).map((d) => d.blockId as string)),
-);
-const warningColumnKeys = computed(
-  () =>
-    new Set(
-      props.diagnostics
-        .filter((d) => d.severity === 'warning' && d.blockId && d.columnId)
-        .map((d) => `${d.blockId}:${d.columnId}`),
-    ),
-);
-const warningCount = computed(() => props.diagnostics.filter((d) => d.severity === 'warning').length);
 
 function selectExpressionInInput(el: HTMLElement | null | undefined, expression?: string): void {
   if (!el) {
@@ -521,7 +401,7 @@ function focusDiagnostic(diagnostic: RenderDiagnostic): void {
     return;
   }
 
-  const block = findBlockLocation(props.template.blocks, diagnostic.blockId ?? null)?.block;
+  const block = findBlock(props.template, diagnostic.blockId ?? null);
   if (!block) {
     selectPage();
     return;
@@ -608,31 +488,6 @@ defineExpose({ focusDiagnostic });
 
 // ───────────── 输入辅助 ─────────────
 
-function testIdProps(id: string): Record<string, string> {
-  return { 'data-testid': id };
-}
-
-function editBlock<K extends ReportBlock['kind']>(
-  blockId: string | undefined,
-  kind: K,
-  fn: (block: Extract<ReportBlock, { kind: K }>) => void,
-  coalesceKey?: string,
-): void {
-  if (!blockId) {
-    return;
-  }
-
-  commit(
-    (draft) => {
-      const block = findBlockLocation(draft.blocks, blockId)?.block;
-      if (block && block.kind === kind) {
-        fn(block as Extract<ReportBlock, { kind: K }>);
-      }
-    },
-    coalesceKey ? `${blockId}:${coalesceKey}` : undefined,
-  );
-}
-
 function editSelectedColumn(fn: (column: TableColumn) => void, coalesceKey?: string): void {
   const blockId = selectedBlockId.value;
   const columnId = selectedColumnId.value;
@@ -675,32 +530,6 @@ function setOptionalFormat(target: { format?: FieldFormatOptions }, patch: Parti
 }
 
 // ───────────── 页面 / 页眉页脚 ─────────────
-
-type BandName = 'header' | 'footer';
-type BandSideKey = 'leftText' | 'centerText' | 'rightText';
-
-const BAND_SIDES: Array<{ key: BandSideKey; short: 'left' | 'center' | 'right'; label: string }> = [
-  { key: 'leftText', short: 'left', label: '左侧' },
-  { key: 'centerText', short: 'center', label: '中间' },
-  { key: 'rightText', short: 'right', label: '右侧' },
-];
-const BAND_SIDE_SHORT: Record<BandSideKey, 'left' | 'center' | 'right'> = {
-  leftText: 'left',
-  centerText: 'center',
-  rightText: 'right',
-};
-const BAND_SIDE_LABEL: Record<BandSideKey, string> = {
-  leftText: '左侧',
-  centerText: '中间',
-  rightText: '右侧',
-};
-
-const activeHeaderSide = ref<BandSideKey>('leftText');
-const activeFooterSide = ref<BandSideKey>('leftText');
-const focusedBandTarget = ref<string | null>(null);
-const bandSelectionMap = ref<Record<string, { start: number; end: number }>>({});
-const headerInsertField = ref<string | null>(null);
-const footerInsertField = ref<string | null>(null);
 
 function applyBandTextToDraft(draft: ReportTemplate, band: BandName, side: BandSideKey, value: string): void {
   const current = draft[band] ?? {};
@@ -848,14 +677,6 @@ function fillPageNumber(band: BandName): void {
   });
 }
 
-type MarginKey = 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm';
-const MARGIN_FIELDS: Array<{ key: MarginKey; label: string }> = [
-  { key: 'marginTopMm', label: '上边距 (mm)' },
-  { key: 'marginRightMm', label: '右边距 (mm)' },
-  { key: 'marginBottomMm', label: '下边距 (mm)' },
-  { key: 'marginLeftMm', label: '左边距 (mm)' },
-];
-
 // ───────────── 区块增删排 ─────────────
 
 function addBlock(block: ReportBlock): void {
@@ -917,11 +738,6 @@ function moveBlock(blockId: string, delta: -1 | 1): void {
 
 // ───────────── 拖放 ─────────────
 
-function onFieldDragStart(event: DragEvent, field: FieldDescriptor): void {
-  event.dataTransfer?.setData(FIELD_DRAG_TYPE, field.fieldKey);
-  event.dataTransfer?.setData('text/plain', field.fieldKey);
-}
-
 function onCanvasDrop(event: DragEvent): void {
   event.preventDefault();
   const key = event.dataTransfer?.getData(FIELD_DRAG_TYPE);
@@ -944,7 +760,7 @@ function addColumn(): void {
   const field = children.find((c) => !used.has(c.fieldKey)) ?? children[0];
   const base: TableColumn = field
     ? createColumnFromField(field)
-    : { columnId: '', headerText: '新列', fieldKey: '@rowNumber', widthWeight: 1, align: 'left', required: false, allowRowSplit: false };
+    : { ...createRowNumberColumn(), columnId: '', headerText: '新列', widthWeight: 1, align: 'left' };
 
   editBlock(table.blockId, 'table', (t) => {
     const column = { ...base };
@@ -1139,21 +955,7 @@ function updateSlotEntriesField(slotId: string, fieldKey: string): void {
   });
 }
 
-function splitTopSlots(b: SignatureGridBlock): SignatureSlot[] {
-  return b.slots.filter((s) => s.placement === 'top');
-}
-
-function splitLeftSlots(b: SignatureGridBlock): SignatureSlot[] {
-  return b.slots.filter((s) => !s.placement || s.placement === 'auto' || s.placement === 'left');
-}
-
-function splitRightSlots(b: SignatureGridBlock): SignatureSlot[] {
-  return b.slots.filter((s) => s.placement === 'right');
-}
-
-function slotCanvasSummary(slot: SignatureSlot): string {
-  return slot.entriesFieldKey ? `${slot.roleTitle} · 多人(${slot.entriesFieldKey})` : slot.roleTitle;
-}
+// ───────────── 勾选组与页面预设 ─────────────
 
 function addCheckOption(): void {
   const check = selCheck.value;
@@ -1173,22 +975,6 @@ function removeCheckOption(index: number): void {
   }
 }
 
-/** 画布中明细表示例行的单元格占位文字。 */
-function sampleCell(column: TableColumn): string {
-  return column.fieldKey === '@rowNumber' ? '1' : '{' + '{' + column.fieldKey + '}' + '}';
-}
-
-function imageSourceLabel(block: ImageBlock): string {
-  return block.resourceKey ? block.resourceKey : '{' + (block.resourceKeyField ?? '') + '}';
-}
-
-function barcodeSourceLabel(block: BarcodeBlock): string {
-  if (block.fieldKey) {
-    return '{' + '{' + block.fieldKey + '}' + '}';
-  }
-  return block.valueTemplate || '（未设置内容）';
-}
-
 function onPagePresetChange(presetKey: string): void {
   if (presetKey === 'custom') {
     return;
@@ -1197,609 +983,80 @@ function onPagePresetChange(presetKey: string): void {
     draft.page = applyPageSizePreset(draft.page, presetKey);
   });
 }
-
-const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
-  { value: 'left', label: '左对齐' },
-  { value: 'center', label: '居中' },
-  { value: 'right', label: '右对齐' },
-];
 </script>
 
 <template>
-  <section ref="rootEl" class="tenon-designer" :class="`is-${viewMode}`" data-testid="tenon-designer">
-    <header class="tenon-designer__toolbar" data-testid="designer-toolbar">
-      <div class="tenon-designer__tb-left">
-        <slot name="toolbar-left" />
-        <strong class="tenon-designer__name" data-testid="designer-template-name">{{ template.name }}</strong>
-        <NTag
-          v-if="revision !== undefined"
-          size="small"
-          type="info"
-          :bordered="false"
-          class="tabular-nums"
-          data-testid="designer-revision"
-          :data-revision="revision"
-        >
-          草稿 r{{ revision }}
-        </NTag>
-        <NTag
-          v-if="bindingMode"
-          size="small"
-          :type="bindingMode === 'strict' ? 'warning' : 'default'"
-          :bordered="false"
-          data-testid="designer-binding-mode"
-          :data-mode="bindingMode"
-        >
-          {{ bindingMode === 'strict' ? '校验：严格模式' : '校验：兼容模式' }}
-        </NTag>
-        <NTag v-if="errorCount > 0" size="small" type="error" :bordered="false" data-testid="designer-diag-count">
-          {{ errorCount }} 项问题
-        </NTag>
-        <NTag v-if="warningCount > 0" size="small" type="warning" :bordered="false" data-testid="designer-warn-count">
-          {{ warningCount }} 项提示
-        </NTag>
-      </div>
-
-      <div class="tenon-designer__tb-center">
-        <slot name="toolbar-center" />
-      </div>
-
-      <div class="tenon-designer__tb-right">
-        <template v-if="!hideCreateActions">
-          <NButton size="small" quaternary data-testid="designer-create-blank" @click="emit('create-blank')">
-            <template #icon><NIcon :component="AddOutline" /></template>
-            空白模板
-          </NButton>
-          <NButton size="small" quaternary data-testid="designer-duplicate" @click="emit('duplicate')">
-            <template #icon><NIcon :component="CopyOutline" /></template>
-            复制模板
-          </NButton>
-          <NDivider vertical />
-        </template>
-
-        <NTooltip trigger="hover">
-          <template #trigger>
-            <NButton size="small" quaternary data-testid="designer-undo" :disabled="!canUndo || readonly" @click="undo">
-              <template #icon><NIcon :component="ArrowUndoOutline" /></template>
-            </NButton>
-          </template>
-          撤销
-        </NTooltip>
-        <NTooltip trigger="hover">
-          <template #trigger>
-            <NButton size="small" quaternary data-testid="designer-redo" :disabled="!canRedo || readonly" @click="redo">
-              <template #icon><NIcon :component="ArrowRedoOutline" /></template>
-            </NButton>
-          </template>
-          重做
-        </NTooltip>
-
-        <NDivider vertical />
-
-        <NSelect
-          size="small"
-          class="tenon-designer__sample-select"
-          data-testid="designer-sample-select"
-          :data-value="selectedSampleKey ?? ''"
-          :value="selectedSampleKey ?? null"
-          :options="sampleOptions"
-          placeholder="选择预览数据"
-          @update:value="(v: string) => emit('update:selectedSampleKey', v)"
-        />
-        <NButton
-          size="small"
-          type="primary"
-          secondary
-          data-testid="designer-preview"
-          :loading="previewing"
-          :disabled="previewing"
-          @click="emit('preview')"
-        >
-          <template #icon><NIcon :component="PlayOutline" /></template>
-          {{ previewing ? '生成中…' : '生成预览' }}
-        </NButton>
-        <NButton size="small" secondary data-testid="designer-save" :disabled="saving || readonly" @click="emit('save')">
-          <template #icon><NIcon :component="SaveOutline" /></template>
-          保存草稿
-        </NButton>
-        <NButton size="small" type="primary" data-testid="designer-publish" :disabled="saving || readonly" @click="emit('publish')">
-          <template #icon><NIcon :component="CloudUploadOutline" /></template>
-          发布版本
-        </NButton>
-      </div>
-    </header>
+  <section ref="rootEl" class="tenon-designer" data-testid="tenon-designer">
+    <DesignerToolbar
+      :template-name="template.name"
+      :revision="revision"
+      :binding-mode="bindingMode"
+      :error-count="errorCount"
+      :warning-count="warningCount"
+      :hide-create-actions="hideCreateActions"
+      :can-undo="canUndo"
+      :can-redo="canRedo"
+      :readonly="readonly"
+      :selected-sample-key="selectedSampleKey"
+      :sample-options="sampleOptions"
+      :previewing="previewing"
+      :saving="saving"
+      @create-blank="emit('create-blank')"
+      @duplicate="emit('duplicate')"
+      @undo="undo"
+      @redo="redo"
+      @update:selected-sample-key="emit('update:selectedSampleKey', $event)"
+      @preview="emit('preview')"
+      @save="emit('save')"
+      @publish="emit('publish')"
+    >
+      <template #toolbar-left><slot name="toolbar-left" /></template>
+      <template #toolbar-center><slot name="toolbar-center" /></template>
+    </DesignerToolbar>
 
     <div class="tenon-designer__body" :class="`mode-${viewMode}`">
-      <!-- 左栏：字段字典 / 文档结构 -->
-      <aside v-show="viewMode !== 'preview'" class="tenon-designer__left" data-testid="designer-left">
-        <div class="tenon-designer__tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab"
-            data-testid="tab-fields"
-            :aria-selected="leftTab === 'fields'"
-            :class="{ active: leftTab === 'fields' }"
-            @click="leftTab = 'fields'"
-          >
-            <NIcon :component="ListOutline" :size="14" />
-            数据字段
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab"
-            data-testid="tab-structure"
-            :aria-selected="leftTab === 'structure'"
-            :class="{ active: leftTab === 'structure' }"
-            @click="leftTab = 'structure'"
-          >
-            <NIcon :component="LayersOutline" :size="14" />
-            页面结构
-          </button>
-        </div>
+      <DesignerLeftPanel
+        v-show="viewMode !== 'preview'"
+        v-model:left-tab="leftTab"
+        v-model:field-search="fieldSearch"
+        :filtered-scalar-fields="filteredScalarFields"
+        :filtered-collection-fields="filteredCollectionFields"
+        :scalar-fields="scalarFields"
+        :first-string-field-key="firstStringFieldKey"
+        :flat-tree-blocks="flatTreeBlocks"
+        :selected-block-id="selectedBlockId"
+        :selected-column-id="selectedColumnId"
+        :error-block-ids="errorBlockIds"
+        :error-column-keys="errorColumnKeys"
+        :readonly="readonly"
+        @add-field="addFieldToDocument"
+        @add-block="addBlock"
+        @select-page="selectPage"
+        @select-block="selectBlock"
+        @move-block="moveBlock"
+        @remove-block="removeBlock"
+      />
 
-        <div v-if="leftTab === 'fields'" class="tenon-designer__panel-scroll" data-testid="field-dictionary">
-          <NInput
-            v-model:value="fieldSearch"
-            size="small"
-            clearable
-            placeholder="搜索字段名称或编码…"
-            class="field-search"
-          >
-            <template #prefix><NIcon :component="SearchOutline" /></template>
-          </NInput>
-          <p class="hint">点击或拖拽字段到画布排版</p>
-
-          <div v-if="filteredScalarFields.length > 0" class="panel-group-title">基础字段</div>
-          <div class="tenon-designer__list">
-            <div
-              v-for="f in filteredScalarFields"
-              :key="f.fieldKey"
-              class="field-row"
-              draggable="true"
-              :data-testid="`field-${f.fieldKey}`"
-              @dragstart="onFieldDragStart($event, f)"
-            >
-              <div class="field-row__head">
-                <strong class="field-row__label">{{ f.label }}</strong>
-                <NTag size="tiny" :bordered="false">{{ f.dataType }}</NTag>
-              </div>
-              <small class="field-row__meta">{{ f.fieldKey }}<template v-if="f.unit"> · {{ f.unit }}</template></small>
-              <small v-if="f.sampleValue" class="field-row__sample">示例：{{ f.sampleValue }}</small>
-              <NButton
-                size="tiny"
-                secondary
-                type="primary"
-                block
-                :data-testid="`add-field-${f.fieldKey}`"
-                :disabled="readonly"
-                @click="addFieldToDocument(f)"
-              >
-                <template #icon><NIcon :component="AddOutline" /></template>
-                添加到画布
-              </NButton>
-            </div>
-          </div>
-
-          <div v-if="filteredCollectionFields.length > 0" class="panel-group-title">列表字段</div>
-          <div class="tenon-designer__list">
-            <div
-              v-for="f in filteredCollectionFields"
-              :key="f.fieldKey"
-              class="field-row collection"
-              draggable="true"
-              :data-testid="`field-${f.fieldKey}`"
-              @dragstart="onFieldDragStart($event, f)"
-            >
-              <div class="field-row__head">
-                <strong class="field-row__label">{{ f.label }}</strong>
-                <NTag size="tiny" type="info" :bordered="false">集合</NTag>
-              </div>
-              <small class="field-row__meta">{{ f.fieldKey }}</small>
-              <ul v-if="(f.children ?? []).length > 0" class="children">
-                <li v-for="c in f.children ?? []" :key="c.fieldKey">{{ c.label }}（{{ c.fieldKey }}）</li>
-              </ul>
-              <div class="col-actions">
-                <NButton
-                  size="tiny"
-                  secondary
-                  type="primary"
-                  :data-testid="`add-collection-${f.fieldKey}`"
-                  :disabled="readonly"
-                  @click="addFieldToDocument(f)"
-                >
-                  + 明细表
-                </NButton>
-                <NButton
-                  size="tiny"
-                  secondary
-                  :data-testid="`add-group-${f.fieldKey}`"
-                  :disabled="readonly"
-                  @click="addBlock(createGroupFromCollection(f))"
-                >
-                  + 分组
-                </NButton>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-else class="tenon-designer__panel-scroll" data-testid="document-structure">
-          <div class="panel-group-title">插入区块</div>
-          <div class="quick-add">
-            <NButton size="tiny" secondary data-testid="add-title" :disabled="readonly" @click="addBlock(createTitleBlock())">
-              <template #icon><NIcon :component="ReaderOutline" /></template>
-              标题
-            </NButton>
-            <NButton size="tiny" secondary data-testid="add-paragraph" :disabled="readonly" @click="addBlock(createParagraphBlock())">
-              <template #icon><NIcon :component="DocumentTextOutline" /></template>
-              段落
-            </NButton>
-            <NButton size="tiny" secondary data-testid="add-fieldgrid" :disabled="readonly" @click="addBlock(createFieldGridBlock())">
-              <template #icon><NIcon :component="GridOutline" /></template>
-              主表字段
-            </NButton>
-            <NButton size="tiny" secondary data-testid="add-image" :disabled="readonly" @click="addBlock(createImageBlock())">
-              <template #icon><NIcon :component="ImageOutline" /></template>
-              图片
-            </NButton>
-            <NButton
-              size="tiny"
-              secondary
-              data-testid="add-barcode"
-              :disabled="readonly"
-              @click="addBlock(createBarcodeBlock(firstStringFieldKey))"
-            >
-              <template #icon><NIcon :component="BarcodeOutline" /></template>
-              条形码
-            </NButton>
-            <NButton
-              size="tiny"
-              secondary
-              data-testid="add-qrcode"
-              :disabled="readonly"
-              @click="addBlock(createQrCodeBlock(firstStringFieldKey))"
-            >
-              <template #icon><NIcon :component="QrCodeOutline" /></template>
-              二维码
-            </NButton>
-            <NButton
-              size="tiny"
-              secondary
-              data-testid="add-checkgroup"
-              :disabled="readonly"
-              @click="addBlock(createCheckGroupBlock(scalarFields[0]?.fieldKey ?? ''))"
-            >
-              <template #icon><NIcon :component="CheckboxOutline" /></template>
-              勾选组
-            </NButton>
-            <NButton size="tiny" secondary data-testid="add-signature" :disabled="readonly" @click="addBlock(createSignatureGridBlock())">
-              <template #icon><NIcon :component="CreateOutline" /></template>
-              签字区
-            </NButton>
-          </div>
-
-          <div class="panel-group-title">页面与区块树</div>
-          <div class="tree-list">
-            <button
-              type="button"
-              class="tree-item"
-              :class="{
-                active: selectedBlockId === null,
-                error: errorBlockIds.has('page-settings') || errorBlockIds.has('page-header') || errorBlockIds.has('page-footer'),
-              }"
-              data-testid="tree-page"
-              @click="selectPage"
-            >
-              <NIcon :component="DocumentOutline" :size="14" />
-              <span>页面与页眉页脚</span>
-            </button>
-            <div v-for="entry in flatTreeBlocks" :key="entry.block.blockId" class="tree-group" :style="{ paddingLeft: `${entry.depth * 14}px` }">
-              <button
-                type="button"
-                class="tree-item"
-                :class="{
-                  active: selectedBlockId === entry.block.blockId && !selectedColumnId,
-                  error: errorBlockIds.has(entry.block.blockId),
-                }"
-                :data-testid="`tree-block-${entry.block.blockId}`"
-                @click="selectBlock(entry.block.blockId)"
-              >
-                <span class="tree-kind">{{ BLOCK_KIND_LABEL[entry.block.kind] }}</span>
-                <span class="tree-label">{{ entry.block.label }}</span>
-              </button>
-              <div v-if="selectedBlockId === entry.block.blockId" class="tree-actions">
-                <NButton size="tiny" quaternary data-testid="block-up" :disabled="entry.index === 0 || readonly" @click="moveBlock(entry.block.blockId, -1)">
-                  上移
-                </NButton>
-                <NButton size="tiny" quaternary data-testid="block-down" :disabled="entry.index === entry.siblingCount - 1 || readonly" @click="moveBlock(entry.block.blockId, 1)">
-                  下移
-                </NButton>
-                <NButton size="tiny" quaternary type="error" data-testid="block-remove" :disabled="readonly" @click="removeBlock(entry.block.blockId)">
-                  删除
-                </NButton>
-              </div>
-              <template v-if="entry.block.kind === 'table'">
-                <button
-                  v-for="c in entry.block.columns"
-                  :key="c.columnId"
-                  type="button"
-                  class="tree-item child"
-                  :class="{
-                    active: selectedColumnId === c.columnId && selectedBlockId === entry.block.blockId,
-                    error: errorColumnKeys.has(`${entry.block.blockId}:${c.columnId}`),
-                  }"
-                  :data-testid="`tree-col-${c.columnId}`"
-                  @click="selectBlock(entry.block.blockId, c.columnId)"
-                >
-                  列：{{ c.headerText }}
-                </button>
-              </template>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <!-- 中栏：版面画布 -->
-      <main v-show="viewMode !== 'preview'" class="tenon-designer__canvas-wrap">
-        <div class="canvas-meta-bar" data-testid="canvas-meta-bar">
-          <span>{{ pageSizeBadgeLabel }} · {{ template.page.orientation === 'portrait' ? '纵向' : '横向' }} {{ effectivePageWidthMm }} × {{ effectivePageHeightMm }} mm</span>
-          <span>边距 {{ template.page.marginTopMm }}/{{ template.page.marginRightMm }}/{{ template.page.marginBottomMm }}/{{ template.page.marginLeftMm }} mm</span>
-        </div>
-        <div
-          class="paper"
-          :class="{ 'is-landscape': template.page.orientation === 'landscape' }"
-          :style="paperCustomStyle"
-          data-testid="designer-canvas"
-          @dragover.prevent
-          @drop="onCanvasDrop"
-          @click.self="selectPage"
-        >
-          <div
-            v-if="template.header"
-            class="band band-header"
-            :class="{
-              'has-error': errorBlockIds.has('page-header'),
-              'has-warning': !errorBlockIds.has('page-header') && warningBlockIds.has('page-header'),
-            }"
-            data-testid="canvas-header"
-          >
-            <span
-              class="band-cell band-cell--left"
-              :class="{ 'has-error': errorColumnKeys.has('page-header:left') }"
-              @click.stop="focusBandEditor('header', 'leftText')"
-            >{{ template.header.leftText }}</span>
-            <span
-              class="band-cell band-cell--center"
-              :class="{ 'has-error': errorColumnKeys.has('page-header:center') }"
-              @click.stop="focusBandEditor('header', 'centerText')"
-            >{{ template.header.centerText }}</span>
-            <span
-              class="band-cell band-cell--right"
-              :class="{ 'has-error': errorColumnKeys.has('page-header:right') }"
-              @click.stop="focusBandEditor('header', 'rightText')"
-            >{{ template.header.rightText }}</span>
-          </div>
-
-          <div v-if="template.blocks.length === 0" class="canvas-empty" data-testid="canvas-empty">
-            <NEmpty description="从左侧选择字段或组件，拖拽到此处开始设计" />
-          </div>
-
-          <div
-            v-for="(b, bIdx) in template.blocks"
-            :key="b.blockId"
-            class="block"
-            :class="{
-              selected: selectedBlockId === b.blockId,
-              'has-error': errorBlockIds.has(b.blockId),
-              'has-warning': !errorBlockIds.has(b.blockId) && warningBlockIds.has(b.blockId),
-            }"
-            :data-testid="`canvas-block-${b.blockId}`"
-            :data-kind="b.kind"
-            @click.stop="selectBlock(b.blockId)"
-          >
-            <div class="block-floating-bar">
-              <span class="block-floating-tag">{{ BLOCK_KIND_LABEL[b.kind] }}</span>
-              <button
-                type="button"
-                class="mini-icon-btn"
-                title="上移"
-                :disabled="bIdx === 0 || readonly"
-                @click.stop="moveBlock(b.blockId, -1)"
-              >
-                <NIcon :component="ArrowUpOutline" :size="12" />
-              </button>
-              <button
-                type="button"
-                class="mini-icon-btn"
-                title="下移"
-                :disabled="bIdx === template.blocks.length - 1 || readonly"
-                @click.stop="moveBlock(b.blockId, 1)"
-              >
-                <NIcon :component="ArrowDownOutline" :size="12" />
-              </button>
-              <button
-                type="button"
-                class="mini-icon-btn danger"
-                title="删除"
-                :disabled="readonly"
-                @click.stop="removeBlock(b.blockId)"
-              >
-                <NIcon :component="TrashOutline" :size="12" />
-              </button>
-            </div>
-
-            <template v-if="b.kind === 'title'">
-              <h3 :style="{ textAlign: b.align, fontWeight: b.bold ? 700 : 400 }">{{ b.textTemplate }}</h3>
-            </template>
-            <template v-else-if="b.kind === 'paragraph'">
-              <p>{{ b.textTemplate }}</p>
-            </template>
-            <template v-else-if="b.kind === 'fieldGrid'">
-              <div class="grid" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.columns)}, 1fr)` }">
-                <span v-for="i in b.items" :key="i.itemId" :class="{ 'has-error': errorColumnKeys.has(`${b.blockId}:${i.itemId}`) }">
-                  {{ i.label }}：<em>{{ i.fieldKey }}</em>
-                </span>
-                <span v-if="b.items.length === 0" class="empty">尚未添加字段</span>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'table'">
-              <div class="table">
-                <div class="row head">
-                  <button
-                    v-for="c in b.columns"
-                    :key="c.columnId"
-                    type="button"
-                    class="cell"
-                    :class="{
-                      selected: selectedBlockId === b.blockId && selectedColumnId === c.columnId,
-                      'has-error': errorColumnKeys.has(`${b.blockId}:${c.columnId}`),
-                    }"
-                    :style="{ flex: `${c.widthWeight} 1 0` }"
-                    :data-testid="`canvas-col-${c.columnId}`"
-                    :data-width-weight="c.widthWeight"
-                    @click.stop="selectBlock(b.blockId, c.columnId)"
-                  >
-                    {{ c.headerText }}
-                  </button>
-                </div>
-                <div class="row sample">
-                  <span v-for="c in b.columns" :key="c.columnId" class="cell" :style="{ flex: `${c.widthWeight} 1 0`, textAlign: c.align }">
-                    {{ sampleCell(c) }}
-                  </span>
-                </div>
-                <div v-if="b.summaryCells.length > 0" class="row foot">
-                  <span v-for="c in b.columns" :key="c.columnId" class="cell" :style="{ flex: `${c.widthWeight} 1 0`, textAlign: 'right' }">
-                    {{ b.summaryCells.find((s) => s.columnId === c.columnId)?.label ?? '' }}
-                  </span>
-                </div>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'signatureGrid'">
-              <div v-if="b.headerTextTemplate" class="sig-header-note">{{ b.headerTextTemplate }}</div>
-              <div v-if="b.layoutMode === 'splitColumns'" class="sig-split">
-                <div v-if="splitTopSlots(b).length > 0" class="sig-top-row">
-                  <span v-for="s in splitTopSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
-                </div>
-                <div
-                  class="sig-columns"
-                  :style="{ gridTemplateColumns: `${b.leftColumnWeight ?? 1}fr ${b.rightColumnWeight ?? 1}fr` }"
-                >
-                  <div class="sig-col-group" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.leftColumns ?? 1)}, 1fr)` }">
-                    <span v-for="s in splitLeftSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
-                  </div>
-                  <div class="sig-col-group" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.rightColumns ?? 1)}, 1fr)` }">
-                    <span v-for="s in splitRightSlots(b)" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
-                  </div>
-                </div>
-              </div>
-              <div v-else class="grid" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.columns)}, 1fr)` }">
-                <span v-for="s in b.slots" :key="s.slotId" class="slot">{{ slotCanvasSummary(s) }}</span>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'image'">
-              <div class="image-placeholder" :style="{ textAlign: b.align }">
-                <span class="image-box">图片 · {{ imageSourceLabel(b) }}（{{ b.widthMm }}×{{ b.heightMm }}mm）</span>
-                <small v-if="b.captionTemplate">{{ b.captionTemplate }}</small>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'barcode'">
-              <div class="image-placeholder" :style="{ textAlign: b.align }">
-                <span class="barcode-box" :data-symbology="b.symbology">
-                  <NIcon :component="b.symbology === 'qrCode' ? QrCodeOutline : BarcodeOutline" :size="15" />
-                  <span>{{ b.symbology === 'qrCode' ? 'QR 二维码' : 'Code 128' }} · {{ barcodeSourceLabel(b) }}（{{ b.widthMm }}×{{ b.heightMm }}mm）</span>
-                </span>
-                <small v-if="b.captionTemplate">{{ b.captionTemplate }}</small>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'checkGroup'">
-              <div class="check-preview">
-                <strong>{{ b.label }}：</strong>
-                <div class="grid" :style="{ gridTemplateColumns: `repeat(${Math.max(1, b.columns)}, 1fr)` }">
-                  <span v-for="o in b.options" :key="o.optionKey">☐ {{ o.label }}</span>
-                </div>
-              </div>
-            </template>
-            <template v-else-if="b.kind === 'group'">
-              <div class="group-box">
-                <div class="group-head">{{ b.headerTemplate || `分组：${b.datasetKey}` }}</div>
-                <div
-                  v-for="child in b.children"
-                  :key="child.blockId"
-                  class="block child-block"
-                  :class="{
-                    selected: selectedBlockId === child.blockId,
-                    'has-error': errorBlockIds.has(child.blockId),
-                    'has-warning': !errorBlockIds.has(child.blockId) && warningBlockIds.has(child.blockId),
-                  }"
-                  :data-testid="`canvas-block-${child.blockId}`"
-                  :data-kind="child.kind"
-                  @click.stop="selectBlock(child.blockId)"
-                >
-                  <template v-if="child.kind === 'table'">
-                    <div class="table">
-                      <div class="row head">
-                        <button
-                          v-for="c in child.columns"
-                          :key="c.columnId"
-                          type="button"
-                          class="cell"
-                          :class="{
-                            selected: selectedBlockId === child.blockId && selectedColumnId === c.columnId,
-                            'has-error': errorColumnKeys.has(`${child.blockId}:${c.columnId}`),
-                          }"
-                          :style="{ flex: `${c.widthWeight} 1 0` }"
-                          :data-testid="`canvas-col-${c.columnId}`"
-                          :data-width-weight="c.widthWeight"
-                          @click.stop="selectBlock(child.blockId, c.columnId)"
-                        >
-                          {{ c.headerText }}
-                        </button>
-                      </div>
-                      <div class="row sample">
-                        <span v-for="c in child.columns" :key="c.columnId" class="cell" :style="{ flex: `${c.widthWeight} 1 0`, textAlign: c.align }">
-                          {{ sampleCell(c) }}
-                        </span>
-                      </div>
-                    </div>
-                  </template>
-                  <template v-else>
-                    <span>{{ BLOCK_KIND_LABEL[child.kind] }}：{{ child.label }}</span>
-                  </template>
-                </div>
-                <div v-if="b.footerTemplate" class="group-foot">{{ b.footerTemplate }}</div>
-              </div>
-            </template>
-          </div>
-
-          <div
-            v-if="template.footer"
-            class="band band-footer"
-            :class="{
-              'has-error': errorBlockIds.has('page-footer'),
-              'has-warning': !errorBlockIds.has('page-footer') && warningBlockIds.has('page-footer'),
-            }"
-            data-testid="canvas-footer"
-          >
-            <span
-              class="band-cell band-cell--left"
-              :class="{ 'has-error': errorColumnKeys.has('page-footer:left') }"
-              @click.stop="focusBandEditor('footer', 'leftText')"
-            >{{ template.footer.leftText }}</span>
-            <span
-              class="band-cell band-cell--center"
-              :class="{ 'has-error': errorColumnKeys.has('page-footer:center') }"
-              @click.stop="focusBandEditor('footer', 'centerText')"
-            >{{ template.footer.centerText }}</span>
-            <span
-              class="band-cell band-cell--right"
-              :class="{ 'has-error': errorColumnKeys.has('page-footer:right') }"
-              @click.stop="focusBandEditor('footer', 'rightText')"
-            >{{ template.footer.rightText }}</span>
-          </div>
-        </div>
-      </main>
+      <DesignerCanvas
+        v-show="viewMode !== 'preview'"
+        :template="template"
+        :page-size-badge-label="pageSizeBadgeLabel"
+        :effective-page-width-mm="effectivePageWidthMm"
+        :effective-page-height-mm="effectivePageHeightMm"
+        :paper-custom-style="paperCustomStyle"
+        :selected-block-id="selectedBlockId"
+        :selected-column-id="selectedColumnId"
+        :error-block-ids="errorBlockIds"
+        :warning-block-ids="warningBlockIds"
+        :error-column-keys="errorColumnKeys"
+        :readonly="readonly"
+        @canvas-drop="onCanvasDrop"
+        @select-page="selectPage"
+        @focus-band="focusBandEditor"
+        @select-block="selectBlock"
+        @move-block="moveBlock"
+        @remove-block="removeBlock"
+      />
 
       <!-- 右栏：属性检查器 -->
       <aside v-show="viewMode !== 'preview'" class="tenon-designer__right" data-testid="designer-properties">
@@ -1897,189 +1154,45 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               </div>
             </div>
 
-            <div
-              class="prop-section"
-              :class="{ 'has-error': errorBlockIds.has('page-header') }"
-              data-testid="prop-section-header"
-            >
-              <div class="prop-section__head-row">
-                <div class="prop-section__title">页眉设置</div>
-                <span class="band-active-hint" data-testid="header-active-target">
-                  当前区域：{{ BAND_SIDE_LABEL[activeHeaderSide] }}
-                </span>
-              </div>
-              <div class="prop-grid-2">
-                <div class="prop-field">
-                  <span class="prop-label">字号 (pt)</span>
-                  <NInputNumber
-                    size="small"
-                    :min="5"
-                    :max="36"
-                    :step="0.5"
-                    :show-button="false"
-                    :input-props="testIdProps('prop-header-fontsize')"
-                    :value="template.header?.fontSizePt ?? 8.5"
-                    :disabled="readonly"
-                    @update:value="(v: number | null) => editBandNumber('header', 'fontSizePt', v)"
-                  />
-                </div>
-                <div class="prop-field">
-                  <span class="prop-label">区域高度 (mm)</span>
-                  <NInputNumber
-                    size="small"
-                    :min="4"
-                    :max="80"
-                    :step="0.5"
-                    :show-button="false"
-                    :input-props="testIdProps('prop-header-height')"
-                    :value="template.header?.heightMm ?? 8"
-                    :disabled="readonly"
-                    @update:value="(v: number | null) => editBandNumber('header', 'heightMm', v)"
-                  />
-                </div>
-              </div>
-              <div class="band-insert-bar">
-                <NSelect
-                  size="small"
-                  data-testid="prop-header-insert-field"
-                  :virtual-scroll="false"
-                  :value="headerInsertField"
-                  :options="rootScalarFieldOptions"
-                  placeholder="在当前位置插入字段..."
-                  :disabled="readonly || rootScalarFieldOptions.length === 0"
-                  @update:value="(v: string | null) => onInsertBandField('header', v)"
-                />
-                <div class="band-insert-vars">
-                  <NButton size="tiny" secondary data-testid="prop-header-insert-page" :disabled="readonly" @click="insertIntoBand('header', '{page}')">
-                    + 页码 {page}
-                  </NButton>
-                  <NButton size="tiny" secondary data-testid="prop-header-insert-total" :disabled="readonly" @click="insertIntoBand('header', '{totalPages}')">
-                    + 总页数 {totalPages}
-                  </NButton>
-                  <NButton size="tiny" secondary data-testid="prop-header-fill" :disabled="readonly" @click="fillPageNumber('header')">
-                    插入页码
-                  </NButton>
-                </div>
-              </div>
-              <div
-                v-for="side in BAND_SIDES"
-                :key="`header-${side.key}`"
-                class="prop-field band-region-field"
-                :class="{
-                  'is-focused-region': focusedBandTarget === `page-header:${side.short}`,
-                  'has-error': errorColumnKeys.has(`page-header:${side.short}`),
-                  'has-warning': !errorColumnKeys.has(`page-header:${side.short}`) && warningColumnKeys.has(`page-header:${side.short}`),
-                }"
-                :data-testid="`band-field-page-header-${side.short}`"
-                @focusin="captureBandCursor('header', side.key, $event)"
-                @keyup="captureBandCursor('header', side.key, $event)"
-                @mouseup="captureBandCursor('header', side.key, $event)"
-              >
-                <span class="prop-label">页眉{{ side.label }}</span>
-                <NInput
-                  size="small"
-                  type="textarea"
-                  :autosize="{ minRows: 1, maxRows: 4 }"
-                  :input-props="testIdProps(`prop-header-${side.short}`)"
-                  :value="template.header?.[side.key] ?? ''"
-                  placeholder="可输入静态文字、换行，或插入 {{字段}} 与 {page}"
-                  :disabled="readonly"
-                  @update:value="(v: string) => editBand('header', side.key, v)"
-                />
-              </div>
-            </div>
+            <BandInspector
+              band="header"
+              title="页眉设置"
+              :data="template.header"
+              :active-side="activeHeaderSide"
+              :focused-target="focusedBandTarget"
+              :insert-field="headerInsertField"
+              :field-options="rootScalarFieldOptions"
+              :error-block-ids="errorBlockIds"
+              :error-column-keys="errorColumnKeys"
+              :warning-column-keys="warningColumnKeys"
+              :readonly="readonly"
+              @edit-text="(side, v) => editBand('header', side, v)"
+              @edit-number="(prop, v) => editBandNumber('header', prop, v)"
+              @capture-cursor="(side, ev) => captureBandCursor('header', side, ev)"
+              @insert-field="(k) => onInsertBandField('header', k)"
+              @insert-snippet="(s) => insertIntoBand('header', s)"
+              @fill-page-number="fillPageNumber('header')"
+            />
 
-            <div
-              class="prop-section"
-              :class="{ 'has-error': errorBlockIds.has('page-footer') }"
-              data-testid="prop-section-footer"
-            >
-              <div class="prop-section__head-row">
-                <div class="prop-section__title">页脚设置</div>
-                <span class="band-active-hint" data-testid="footer-active-target">
-                  当前区域：{{ BAND_SIDE_LABEL[activeFooterSide] }}
-                </span>
-              </div>
-              <div class="prop-grid-2">
-                <div class="prop-field">
-                  <span class="prop-label">字号 (pt)</span>
-                  <NInputNumber
-                    size="small"
-                    :min="5"
-                    :max="36"
-                    :step="0.5"
-                    :show-button="false"
-                    :input-props="testIdProps('prop-footer-fontsize')"
-                    :value="template.footer?.fontSizePt ?? 8.5"
-                    :disabled="readonly"
-                    @update:value="(v: number | null) => editBandNumber('footer', 'fontSizePt', v)"
-                  />
-                </div>
-                <div class="prop-field">
-                  <span class="prop-label">区域高度 (mm)</span>
-                  <NInputNumber
-                    size="small"
-                    :min="4"
-                    :max="80"
-                    :step="0.5"
-                    :show-button="false"
-                    :input-props="testIdProps('prop-footer-height')"
-                    :value="template.footer?.heightMm ?? 8"
-                    :disabled="readonly"
-                    @update:value="(v: number | null) => editBandNumber('footer', 'heightMm', v)"
-                  />
-                </div>
-              </div>
-              <div class="band-insert-bar">
-                <NSelect
-                  size="small"
-                  data-testid="prop-footer-insert-field"
-                  :virtual-scroll="false"
-                  :value="footerInsertField"
-                  :options="rootScalarFieldOptions"
-                  placeholder="在当前位置插入字段..."
-                  :disabled="readonly || rootScalarFieldOptions.length === 0"
-                  @update:value="(v: string | null) => onInsertBandField('footer', v)"
-                />
-                <div class="band-insert-vars">
-                  <NButton size="tiny" secondary data-testid="prop-footer-insert-page" :disabled="readonly" @click="insertIntoBand('footer', '{page}')">
-                    + 页码 {page}
-                  </NButton>
-                  <NButton size="tiny" secondary data-testid="prop-footer-insert-total" :disabled="readonly" @click="insertIntoBand('footer', '{totalPages}')">
-                    + 总页数 {totalPages}
-                  </NButton>
-                  <NButton size="tiny" secondary data-testid="prop-footer-fill" :disabled="readonly" @click="fillPageNumber('footer')">
-                    插入页码
-                  </NButton>
-                </div>
-              </div>
-              <div
-                v-for="side in BAND_SIDES"
-                :key="`footer-${side.key}`"
-                class="prop-field band-region-field"
-                :class="{
-                  'is-focused-region': focusedBandTarget === `page-footer:${side.short}`,
-                  'has-error': errorColumnKeys.has(`page-footer:${side.short}`),
-                  'has-warning': !errorColumnKeys.has(`page-footer:${side.short}`) && warningColumnKeys.has(`page-footer:${side.short}`),
-                }"
-                :data-testid="`band-field-page-footer-${side.short}`"
-                @focusin="captureBandCursor('footer', side.key, $event)"
-                @keyup="captureBandCursor('footer', side.key, $event)"
-                @mouseup="captureBandCursor('footer', side.key, $event)"
-              >
-                <span class="prop-label">页脚{{ side.label }}</span>
-                <NInput
-                  size="small"
-                  type="textarea"
-                  :autosize="{ minRows: 1, maxRows: 4 }"
-                  :input-props="testIdProps(`prop-footer-${side.short}`)"
-                  :value="template.footer?.[side.key] ?? ''"
-                  placeholder="可输入静态文字、换行，或插入 {{字段}} 与 {page}"
-                  :disabled="readonly"
-                  @update:value="(v: string) => editBand('footer', side.key, v)"
-                />
-              </div>
-            </div>
+            <BandInspector
+              band="footer"
+              title="页脚设置"
+              :data="template.footer"
+              :active-side="activeFooterSide"
+              :focused-target="focusedBandTarget"
+              :insert-field="footerInsertField"
+              :field-options="rootScalarFieldOptions"
+              :error-block-ids="errorBlockIds"
+              :error-column-keys="errorColumnKeys"
+              :warning-column-keys="warningColumnKeys"
+              :readonly="readonly"
+              @edit-text="(side, v) => editBand('footer', side, v)"
+              @edit-number="(prop, v) => editBandNumber('footer', prop, v)"
+              @capture-cursor="(side, ev) => captureBandCursor('footer', side, ev)"
+              @insert-field="(k) => onInsertBandField('footer', k)"
+              @insert-snippet="(s) => insertIntoBand('footer', s)"
+              @fill-page-number="fillPageNumber('footer')"
+            />
           </template>
 
           <template v-else>
@@ -2091,7 +1204,7 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   :input-props="testIdProps('prop-block-label')"
                   :value="selectedBlock.label"
                   :disabled="readonly"
-                  @update:value="(v: string) => commit((d) => { const b = findBlockLocation(d.blocks, selectedBlock?.blockId ?? null)?.block; if (b) b.label = v; }, selectedBlock ? `${selectedBlock.blockId}:label` : undefined)"
+                  @update:value="(v: string) => commit((d) => { const b = findBlock(d, selectedBlock?.blockId ?? null); if (b) b.label = v; }, selectedBlock ? `${selectedBlock.blockId}:label` : undefined)"
                 />
               </div>
             </div>
@@ -2107,7 +1220,7 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   :input-props="testIdProps('prop-text')"
                   :value="selText.textTemplate"
                   :disabled="readonly"
-                  @update:value="(v: string) => commit((d) => { const b = findBlockLocation(d.blocks, selText?.blockId ?? null)?.block; if (b && (b.kind === 'title' || b.kind === 'paragraph')) b.textTemplate = v; }, selText ? `${selText.blockId}:text` : undefined)"
+                  @update:value="(v: string) => commit((d) => { const b = findBlock(d, selText?.blockId ?? null); if (b && (b.kind === 'title' || b.kind === 'paragraph')) b.textTemplate = v; }, selText ? `${selText.blockId}:text` : undefined)"
                 />
               </div>
               <div class="prop-field">
@@ -2119,24 +1232,19 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   :input-props="testIdProps('prop-fontsize')"
                   :value="selText.fontSizePt"
                   :disabled="readonly"
-                  @update:value="(v: number | null) => commit((d) => { const b = findBlockLocation(d.blocks, selText?.blockId ?? null)?.block; if (b && (b.kind === 'title' || b.kind === 'paragraph') && v !== null) b.fontSizePt = v; }, selText ? `${selText.blockId}:size` : undefined)"
+                  @update:value="(v: number | null) => commit((d) => { const b = findBlock(d, selText?.blockId ?? null); if (b && (b.kind === 'title' || b.kind === 'paragraph') && v !== null) b.fontSizePt = v; }, selText ? `${selText.blockId}:size` : undefined)"
                 />
               </div>
               <template v-if="selText.kind === 'title'">
                 <div class="prop-field">
                   <span class="prop-label">对齐方式</span>
-                  <NButtonGroup size="small" data-testid="prop-align" :data-value="selText.align">
-                    <NButton
-                      v-for="o in ALIGN_OPTIONS"
-                      :key="o.value"
-                      :type="selText.align === o.value ? 'primary' : 'default'"
-                      :secondary="selText.align === o.value"
-                      :disabled="readonly"
-                      @click="editBlock(selText?.blockId, 'title', (b) => { b.align = o.value; })"
-                    >
-                      {{ o.label }}
-                    </NButton>
-                  </NButtonGroup>
+                  <AlignButtonGroup
+                    size="small"
+                    test-id="prop-align"
+                    :value="selText.align"
+                    :disabled="readonly"
+                    @update:value="(v) => editBlock(selText?.blockId, 'title', (b) => { b.align = v; })"
+                  />
                 </div>
                 <div class="prop-switch-row">
                   <span>文字加粗</span>
@@ -2156,7 +1264,7 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   data-testid="prop-keepwithnext"
                   :value="selText.keepWithNext"
                   :disabled="readonly"
-                  @update:value="(v: boolean) => commit((d) => { const b = findBlockLocation(d.blocks, selText?.blockId ?? null)?.block; if (b && (b.kind === 'title' || b.kind === 'paragraph')) b.keepWithNext = v; })"
+                  @update:value="(v: boolean) => commit((d) => { const b = findBlock(d, selText?.blockId ?? null); if (b && (b.kind === 'title' || b.kind === 'paragraph')) b.keepWithNext = v; })"
                 />
               </div>
             </div>
@@ -2359,18 +1467,13 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
                   </div>
                   <div class="prop-field">
                     <span class="prop-label">对齐方式</span>
-                    <NButtonGroup size="tiny" data-testid="prop-col-align" :data-value="selColumn.align">
-                      <NButton
-                        v-for="o in ALIGN_OPTIONS"
-                        :key="o.value"
-                        :type="selColumn.align === o.value ? 'primary' : 'default'"
-                        :secondary="selColumn.align === o.value"
-                        :disabled="readonly"
-                        @click="editSelectedColumn((c) => { c.align = o.value; })"
-                      >
-                        {{ o.label }}
-                      </NButton>
-                    </NButtonGroup>
+                    <AlignButtonGroup
+                      size="tiny"
+                      test-id="prop-col-align"
+                      :value="selColumn.align"
+                      :disabled="readonly"
+                      @update:value="(v) => editSelectedColumn((c) => { c.align = v; })"
+                    />
                   </div>
                   <div class="prop-grid-2">
                     <div class="prop-field">
@@ -2808,18 +1911,13 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               </div>
               <div class="prop-field">
                 <span class="prop-label">对齐方式</span>
-                <NButtonGroup size="tiny" data-testid="prop-image-align" :data-value="selImage.align">
-                  <NButton
-                    v-for="o in ALIGN_OPTIONS"
-                    :key="o.value"
-                    :type="selImage.align === o.value ? 'primary' : 'default'"
-                    :secondary="selImage.align === o.value"
-                    :disabled="readonly"
-                    @click="editBlock(selImage?.blockId, 'image', (b) => { b.align = o.value; })"
-                  >
-                    {{ o.label }}
-                  </NButton>
-                </NButtonGroup>
+                <AlignButtonGroup
+                  size="tiny"
+                  test-id="prop-image-align"
+                  :value="selImage.align"
+                  :disabled="readonly"
+                  @update:value="(v) => editBlock(selImage?.blockId, 'image', (b) => { b.align = v; })"
+                />
               </div>
               <div class="prop-field">
                 <span class="prop-label">图注文本</span>
@@ -3139,18 +2237,13 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
               </div>
               <div class="prop-field">
                 <span class="prop-label">对齐方式</span>
-                <NButtonGroup size="tiny" data-testid="prop-barcode-align" :data-value="selBarcode.align">
-                  <NButton
-                    v-for="o in ALIGN_OPTIONS"
-                    :key="o.value"
-                    :type="selBarcode.align === o.value ? 'primary' : 'default'"
-                    :secondary="selBarcode.align === o.value"
-                    :disabled="readonly"
-                    @click="editBlock(selBarcode?.blockId, 'barcode', (b) => { b.align = o.value; })"
-                  >
-                    {{ o.label }}
-                  </NButton>
-                </NButtonGroup>
+                <AlignButtonGroup
+                  size="tiny"
+                  test-id="prop-barcode-align"
+                  :value="selBarcode.align"
+                  :disabled="readonly"
+                  @update:value="(v) => editBlock(selBarcode?.blockId, 'barcode', (b) => { b.align = v; })"
+                />
               </div>
               <div class="prop-field">
                 <span class="prop-label">图注文本（可选）</span>
@@ -3208,38 +2301,8 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   color: #0f172a;
   font-size: 13px;
 }
-.tenon-designer__toolbar {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  height: 48px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--tenon-border);
-  background: #fff;
-  flex-shrink: 0;
-  overflow-x: auto;
-}
-.tenon-designer__tb-left,
-.tenon-designer__tb-center,
-.tenon-designer__tb-right {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-shrink: 0;
-}
-.tenon-designer__name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #0f172a;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tenon-designer__sample-select {
-  width: 168px;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 .tenon-designer__body {
   display: grid;
@@ -3256,17 +2319,11 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
 .tenon-designer__body.mode-preview {
   grid-template-columns: 1fr;
 }
-.tenon-designer__left,
 .tenon-designer__right {
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: #fff;
-}
-.tenon-designer__left {
-  border-right: 1px solid var(--tenon-border);
-}
-.tenon-designer__right {
   border-left: 1px solid var(--tenon-border);
 }
 .tenon-designer__preview-pane {
@@ -3279,512 +2336,15 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
 .tenon-designer__body.mode-preview .tenon-designer__preview-pane {
   border-left: 0;
 }
-.tenon-designer__tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 8px;
-  border-bottom: 1px solid var(--tenon-border);
-  background: #f8fafc;
-  flex-shrink: 0;
-}
-.seg-tab {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.seg-tab:hover {
-  color: #0f172a;
-  background: #eef2f6;
-}
-.seg-tab.active {
-  border-color: #cbd5e1;
-  background: #fff;
-  color: var(--tenon-accent);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 5%);
-}
 .tenon-designer__panel-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 10px;
 }
-.field-search {
-  margin-bottom: 6px;
-}
-.hint {
-  margin: 0 0 10px;
-  color: #64748b;
-  font-size: 11px;
-}
-.panel-group-title {
-  margin: 10px 0 6px;
-  color: #64748b;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-.panel-group-title:first-child {
-  margin-top: 2px;
-}
-.tenon-designer__list {
-  display: grid;
-  gap: 8px;
-}
-.field-row {
-  display: grid;
-  gap: 5px;
-  padding: 8px 10px;
-  border: 1px solid var(--tenon-border);
-  border-radius: 7px;
-  background: #fff;
-  cursor: grab;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.field-row:hover {
-  border-color: #93c5fd;
-  box-shadow: 0 1px 4px rgb(37 99 235 / 8%);
-}
-.field-row__head {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  justify-content: space-between;
-}
-.field-row__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #0f172a;
-}
-.field-row__meta {
-  display: block;
-  color: #64748b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-}
-.field-row__sample {
-  display: block;
-  color: #94a3b8;
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.field-row .children {
-  margin: 2px 0;
-  padding-left: 16px;
-  color: #475569;
-  font-size: 11px;
-}
-.quick-add {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-}
-.tree-list {
-  display: grid;
-  gap: 2px;
-}
-.tree-item {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: #334155;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-.tree-item:hover {
-  background: #f1f5f9;
-}
-.tree-item.child {
-  padding-left: 22px;
-  color: #64748b;
-}
-.tree-item.active {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: var(--tenon-accent);
-  font-weight: 600;
-}
-.tree-item.error {
-  color: var(--tenon-danger);
-}
-.tree-kind {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: #f1f5f9;
-  color: #475569;
-  font-size: 10px;
-  flex-shrink: 0;
-}
-.tree-item.active .tree-kind {
-  background: #dbeafe;
-  color: #1d4ed8;
-}
-.tree-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tree-actions {
-  display: flex;
-  gap: 4px;
-  padding: 2px 6px 4px;
-}
-.tenon-designer__canvas-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-height: 0;
-  overflow: auto;
-  padding: 14px 20px 32px;
-  background: #f1f4f9;
-  background-image: radial-gradient(#d8e0ea 1px, transparent 1px);
-  background-size: 18px 18px;
-}
-.canvas-meta-bar {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 10px;
-  padding: 3px 12px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 85%);
-  border: 1px solid var(--tenon-border);
-  color: #64748b;
-  font-size: 11px;
-}
-.paper {
-  display: grid;
-  gap: 10px;
-  align-content: start;
-  width: 100%;
-  max-width: 620px;
-  min-height: 760px;
-  padding: 28px 32px;
-  border-radius: 3px;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 7%), 0 10px 28px rgb(15 23 42 / 9%);
-}
-.paper.is-landscape {
-  max-width: 820px;
-  min-height: 560px;
-}
-.band {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-  padding: 4px 2px;
-  border-radius: 4px;
-  color: #64748b;
-  font-size: 11px;
-}
-.band-cell {
-  min-height: 16px;
-  padding: 1px 3px;
-  border-radius: 3px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  cursor: pointer;
-}
-.band-cell:hover {
-  background: #f1f5f9;
-  color: #1e293b;
-}
-.band-cell--left {
-  text-align: left;
-}
-.band-cell--center {
-  text-align: center;
-}
-.band-cell--right {
-  text-align: right;
-}
-.prop-section__head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.band-active-hint {
-  color: #64748b;
-  font-size: 11px;
-}
-.band-insert-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.band-insert-vars {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.band-region-field {
-  padding: 4px;
-  margin: -4px;
-  border-radius: 5px;
-}
-.band-region-field.is-focused-region {
-  background: #f8fafc;
-}
-.band-header {
-  border-bottom: 1px dashed #e2e8f0;
-}
-.band-footer {
-  margin-top: 8px;
-  border-top: 1px dashed #e2e8f0;
-}
-.canvas-empty {
-  padding: 96px 20px;
-}
-.empty {
-  color: #94a3b8;
-}
-.block {
-  position: relative;
-  padding: 8px 10px;
-  border: 1px dashed transparent;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-.block:hover {
-  border-color: #cbd5e1;
-  background: #fafcff;
-}
-.block.selected {
-  border-style: solid;
-  border-color: var(--tenon-accent);
-  background: #eff6ff;
-}
-.block-floating-bar {
-  position: absolute;
-  top: -11px;
-  right: 8px;
-  z-index: 2;
-  display: none;
-  gap: 2px;
-  align-items: center;
-  padding: 2px 4px;
-  border: 1px solid #bfdbfe;
-  border-radius: 5px;
-  background: #fff;
-  box-shadow: 0 2px 6px rgb(15 23 42 / 10%);
-}
-.block:hover > .block-floating-bar,
-.block.selected > .block-floating-bar {
-  display: inline-flex;
-}
-.block-floating-tag {
-  padding: 0 5px;
-  color: #1d4ed8;
-  font-size: 10px;
-  font-weight: 600;
-}
-.mini-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #475569;
-  cursor: pointer;
-}
-.mini-icon-btn:hover:not(:disabled) {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-.mini-icon-btn.danger:hover:not(:disabled) {
-  background: #fee2e2;
-  color: #dc2626;
-}
-.mini-icon-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-.block.has-error,
 .has-error {
   outline: 2px solid var(--tenon-danger);
   outline-offset: -1px;
-}
-.block h3,
-.block p {
-  margin: 0;
-}
-.grid {
-  display: grid;
-  gap: 6px 14px;
-}
-.grid em {
-  color: #64748b;
-  font-style: normal;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-}
-.slot {
-  padding: 18px 8px 6px;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  color: #334155;
-  background: #fcfdff;
-  font-size: 12px;
-}
-.sig-header-note {
-  margin-bottom: 6px;
-  padding: 6px 8px;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  background: #f8fafc;
-  color: #334155;
-  font-size: 12px;
-}
-.sig-split {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.sig-top-row {
-  display: grid;
-  gap: 6px;
-}
-.sig-columns {
-  display: grid;
-  gap: 6px;
-}
-.sig-col-group {
-  display: grid;
-  gap: 6px;
-  align-content: start;
-}
-.table {
-  border-radius: 4px;
-  overflow: hidden;
-  border: 1px solid #cbd5e1;
-}
-.table .row {
-  display: flex;
-}
-.table .cell {
-  min-width: 0;
-  padding: 5px 6px;
-  overflow: hidden;
-  border-right: 1px solid #e2e8f0;
-  border-bottom: 1px solid #e2e8f0;
-  background: #fff;
-  font: inherit;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.table .cell:last-child {
-  border-right: 0;
-}
-.table .row:last-child .cell {
-  border-bottom: 0;
-}
-.table .row.head .cell {
-  background: #f1f5f9;
-  color: #1e293b;
-  font-weight: 600;
-  cursor: pointer;
-  border-top: 0;
-  border-left: 0;
-}
-.table .row.head .cell.selected {
-  background: #dbeafe;
-  color: #1d4ed8;
-  outline: 2px solid var(--tenon-accent);
-  outline-offset: -2px;
-}
-.table .row.sample .cell {
-  color: #64748b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-}
-.table .row.foot .cell {
-  background: #f8fafc;
-  font-weight: 600;
-}
-.image-placeholder {
-  display: grid;
-  gap: 4px;
-}
-.image-box {
-  display: inline-block;
-  padding: 12px 16px;
-  border: 1px dashed #94a3b8;
-  border-radius: 6px;
-  background: #f8fafc;
-  color: #475569;
-  font-size: 12px;
-}
-.barcode-box {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  padding: 10px 14px;
-  border: 1px dashed #64748b;
-  border-radius: 6px;
-  background: repeating-linear-gradient(90deg, #f8fafc 0, #f8fafc 6px, #f1f5f9 6px, #f1f5f9 8px);
-  color: #1e293b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-}
-.check-preview {
-  display: grid;
-  gap: 6px;
-}
-.group-box {
-  display: grid;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid #bfdbfe;
-  border-left: 3px solid #2563eb;
-  border-radius: 6px;
-  background: #f8fbff;
-}
-.group-head {
-  padding: 5px 8px;
-  border-radius: 4px;
-  background: #eff6ff;
-  color: #1e3a8a;
-  font-weight: 600;
-  font-size: 12px;
-}
-.group-foot {
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: #f1f5f9;
-  color: #475569;
-  font-size: 12px;
-}
-.child-block {
-  background: #fff;
 }
 .prop-header {
   display: flex;
@@ -3854,17 +2414,6 @@ const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
   border: 1px solid #e2e8f0;
   border-radius: 7px;
   background: #fff;
-}
-.band-region-field.has-warning {
-  padding: 6px;
-  border: 1px solid #f59e0b;
-  border-radius: 6px;
-  background: #fffbeb;
-}
-.band.has-warning,
-.block.has-warning {
-  border-color: #f59e0b;
-  background: #fffbeb;
 }
 .sub-card__title {
   font-size: 11px;

@@ -4,3 +4,4 @@ export * from './types';
 export * from './history';
 export * from './requestGuard';
 export * from './templateOps';
+export * from './utils';
