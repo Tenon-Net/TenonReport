@@ -338,7 +338,8 @@ public sealed partial class HostStorageService
                     || table.Columns.Any(c => (!string.IsNullOrWhiteSpace(c.FieldKey) && !c.FieldKey.TrimStart().StartsWith('@')) || HasPlaceholderBinding(c.ContinuationPrefixTemplate))
                     || table.SummaryCells.Any(s => !string.IsNullOrWhiteSpace(s.FieldKey) && !s.FieldKey.TrimStart().StartsWith('@')):
                     return true;
-                case SignatureGridBlock signature when signature.Slots.Any(s => !string.IsNullOrWhiteSpace(s.NameFieldKey) || !string.IsNullOrWhiteSpace(s.DateFieldKey)):
+                case SignatureGridBlock signature when HasPlaceholderBinding(signature.HeaderTextTemplate)
+                    || signature.Slots.Any(s => !string.IsNullOrWhiteSpace(s.NameFieldKey) || !string.IsNullOrWhiteSpace(s.DateFieldKey) || !string.IsNullOrWhiteSpace(s.EntriesFieldKey)):
                     return true;
                 case ImageBlock image when !string.IsNullOrWhiteSpace(image.ResourceKeyField) || HasPlaceholderBinding(image.CaptionTemplate):
                     return true;
@@ -371,10 +372,18 @@ public sealed partial class HostStorageService
         foreach (Match match in PlaceholderRegex().Matches(text))
         {
             var token = match.Groups[1].Value.Trim();
-            if (!string.IsNullOrEmpty(token) && !token.StartsWith('@'))
+            if (string.IsNullOrEmpty(token))
             {
-                return true;
+                continue;
             }
+
+            if (string.Equals(token, "@rowNumber", StringComparison.Ordinal) ||
+                string.Equals(token, "@groupNumber", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return true;
         }
 
         return false;

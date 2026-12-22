@@ -1,10 +1,11 @@
-import type {
-  BindingMode,
-  DataCatalog,
-  RenderDiagnostic,
-  ReportTemplate,
-  ViewerArtifactState,
-  ViewerCriteriaSnapshot,
+import {
+  downloadBytesAsFile,
+  type BindingMode,
+  type DataCatalog,
+  type RenderDiagnostic,
+  type ReportTemplate,
+  type ViewerArtifactState,
+  type ViewerCriteriaSnapshot,
 } from '@tenon-report/vue';
 
 export type DemoRole = 'admin' | 'template-editor' | 'business-user' | 'guest';
@@ -273,12 +274,5 @@ export function toViewerArtifact(meta: ArtifactMeta, applied: ViewerCriteriaSnap
 }
 
 export function saveBytesAsFile(bytes: Uint8Array, fileName: string): void {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadBytesAsFile(bytes, fileName, 'application/pdf');
 }

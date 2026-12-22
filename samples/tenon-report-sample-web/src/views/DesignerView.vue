@@ -13,7 +13,9 @@ import pdfWorkerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   TenonDesigner,
   TenonViewer,
+  cloneDeep,
   createRequestSequencer,
+  testIdProps,
   type BindingMode,
   type DataCatalog,
   type RenderDiagnostic,
@@ -82,6 +84,7 @@ const samplesLoading = ref(false);
 const sequencer = createRequestSequencer();
 const openSequencer = createRequestSequencer();
 const loadSequencer = createRequestSequencer();
+const listSequencer = createRequestSequencer();
 const samplesSequencer = createRequestSequencer();
 
 const templateOptions = computed(() =>
@@ -159,10 +162,6 @@ const pendingCriteria = computed<ViewerCriteriaSnapshot | null>(() =>
   template.value ? criteriaOf(template.value, selectedSample.value, props.catalogKey, props.previewBindingMode) : null,
 );
 
-function testIdProps(id: string): Record<string, string> {
-  return { 'data-testid': id };
-}
-
 function report(error: unknown): void {
   emit('error', error instanceof ApiError ? error.display : error instanceof Error ? error.message : String(error));
 }
@@ -172,9 +171,9 @@ async function refreshList(): Promise<void> {
     return;
   }
 
-  const seq = loadSequencer.next();
+  const seq = listSequencer.next();
   const list = await listTemplates();
-  if (!loadSequencer.isLatest(seq) || !props.canEdit) {
+  if (!listSequencer.isLatest(seq) || !props.canEdit) {
     return;
   }
   templates.value = list;
@@ -292,7 +291,7 @@ async function save(): Promise<number | null> {
   const keyAtStart = currentKey.value;
   const revisionAtStart = revision.value;
   const catalogAtStart = props.catalogKey;
-  const snapshot = JSON.parse(JSON.stringify(template.value)) as ReportTemplate;
+  const snapshot = cloneDeep(template.value);
   const snapshotJson = JSON.stringify(snapshot);
   saving.value = true;
   try {
@@ -305,7 +304,11 @@ async function save(): Promise<number | null> {
     publishedVersions.value = detail.publishedVersions;
     savedSnapshot.value = snapshotJson;
     savedCatalogKey.value = detail.catalogKey;
-    await refreshList();
+    try {
+      await refreshList();
+    } catch {
+      // 列表刷新失败不影响草稿已保存的返回值
+    }
     emit('info', `已保存草稿（第 ${detail.revision} 版）`);
     return detail.revision;
   } catch (error) {
@@ -362,7 +365,7 @@ async function preview(): Promise<void> {
   const catalogAtStart = props.catalogKey;
   const modeAtStart = props.previewBindingMode;
   const sampleAtStart = selectedSample.value;
-  const requested = JSON.parse(JSON.stringify(template.value)) as ReportTemplate;
+  const requested = cloneDeep(template.value);
   const applied = criteriaOf(requested, sampleAtStart, catalogAtStart, modeAtStart);
   previewing.value = true;
   // 发起新一次预览时立即清空上一轮成功结果，杜绝失败时残留旧 PDF 被误认为本次输出
@@ -460,8 +463,6 @@ onMounted(() => void load());
       @save="save()"
       @publish="publish"
       @preview="preview"
-      @create-blank="createBlank()"
-      @duplicate="createBlank(currentKey)"
     >
       <template #toolbar-left>
         <NSelect
@@ -510,7 +511,7 @@ onMounted(() => void load());
       </template>
 
       <template #toolbar-center>
-        <NButtonGroup size="small" class="mode-switch">
+        <NButtonGroup size="small">
           <NButton
             :type="viewMode === 'design' ? 'primary' : 'default'"
             :secondary="viewMode === 'design'"

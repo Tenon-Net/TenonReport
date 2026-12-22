@@ -555,8 +555,7 @@ public static class SampleDomainData
     {
         return new Dictionary<string, byte[]>(StringComparer.Ordinal)
         {
-            ["insp-site-diagram"] = RenderSchematicPng(368, 128, new SKColor(239, 246, 255), new SKColor(37, 99, 235)),
-            ["insp-stamp-verified"] = RenderSchematicPng(160, 80, new SKColor(240, 253, 244), new SKColor(22, 163, 74))
+            ["insp-site-diagram"] = RenderSchematicPng(368, 128, new SKColor(239, 246, 255), new SKColor(37, 99, 235))
         };
     }
 

@@ -1,4 +1,16 @@
-﻿[CmdletBinding()]
+﻿<#
+.SYNOPSIS
+    一键启动、停止或查看 TenonReport 示例前后端服务。
+.PARAMETER Action
+    执行动作：start（启动，默认）、stop（停止）或 status（查看状态）。
+.PARAMETER HostPort
+    .NET 10 示例宿主监听端口，默认 5189。
+.PARAMETER WebPort
+    Vue 3 示例前端监听端口，默认 5173。
+.PARAMETER OpenBrowser
+    启动就绪后是否自动打开系统默认浏览器。
+#>
+[CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [ValidateSet('start', 'stop', 'status')]
@@ -139,6 +151,33 @@ function Show-Status {
     }
 }
 
+function Wait-ServiceReady {
+    param(
+        [string]$Label,
+        [System.Diagnostics.Process]$Process,
+        [string]$Url,
+        [int]$TimeoutSeconds,
+        [string]$OutLog,
+        [string]$ErrLog
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($Process.HasExited) {
+            Show-LogTail "$Label stderr" $ErrLog
+            Show-LogTail "$Label stdout" $OutLog
+            throw "$Label 提前退出（退出码 $($Process.ExitCode)）。"
+        }
+        if (Test-HttpReady $Url) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    Show-LogTail "$Label stderr" $ErrLog
+    throw "等待 $Label 就绪超时：$Url"
+}
+
 function Start-Demo {
     if ((Test-HttpReady $HealthUrl) -and (Test-HttpReady $WebUrl)) {
         Write-Host "TenonReport 示例服务已在运行：" -ForegroundColor Cyan
@@ -180,23 +219,7 @@ function Start-Demo {
             -RedirectStandardError $HostErrLog `
             -PassThru
 
-        $deadline = (Get-Date).AddSeconds(90)
-        while ((Get-Date) -lt $deadline) {
-            if ($hostProc.HasExited) {
-                Show-LogTail 'Host stderr' $HostErrLog
-                Show-LogTail 'Host stdout' $HostOutLog
-                throw "后端宿主提前退出（退出码 $($hostProc.ExitCode)）。"
-            }
-            if (Test-HttpReady $HealthUrl) {
-                break
-            }
-            Start-Sleep -Milliseconds 500
-        }
-
-        if (-not (Test-HttpReady $HealthUrl)) {
-            Show-LogTail 'Host stderr' $HostErrLog
-            throw "等待后端健康检查超时：$HealthUrl"
-        }
+        Wait-ServiceReady -Label '后端宿主' -Process $hostProc -Url $HealthUrl -TimeoutSeconds 90 -OutLog $HostOutLog -ErrLog $HostErrLog
 
         Write-Host "[2/2] 启动 Vue 3 示例前端 ($WebUrl) ..." -ForegroundColor Cyan
         $prevHostUrl = $env:TENON_HOST_URL
@@ -214,23 +237,7 @@ function Start-Demo {
             $env:TENON_HOST_URL = $prevHostUrl
         }
 
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline) {
-            if ($webProc.HasExited) {
-                Show-LogTail 'Web stderr' $WebErrLog
-                Show-LogTail 'Web stdout' $WebOutLog
-                throw "前端开发服务器提前退出（退出码 $($webProc.ExitCode)）。"
-            }
-            if (Test-HttpReady $WebUrl) {
-                break
-            }
-            Start-Sleep -Milliseconds 500
-        }
-
-        if (-not (Test-HttpReady $WebUrl)) {
-            Show-LogTail 'Web stderr' $WebErrLog
-            throw "等待前端服务就绪超时：$WebUrl"
-        }
+        Wait-ServiceReady -Label '前端服务' -Process $webProc -Url $WebUrl -TimeoutSeconds 60 -OutLog $WebOutLog -ErrLog $WebErrLog
 
         $state = [ordered]@{
             hostPid   = $hostProc.Id

@@ -20,7 +20,7 @@ import {
   ReceiptOutline,
   SettingsOutline,
 } from '@vicons/ionicons5';
-import { createRequestSequencer, type BindingMode, type DataCatalog } from '@tenon-report/vue';
+import { createRequestSequencer, testIdProps, type BindingMode, type DataCatalog } from '@tenon-report/vue';
 import {
   ApiError,
   getCatalog,
@@ -77,10 +77,6 @@ const renameOptions = computed(() => {
 
   return result;
 });
-
-function testIdProps(id: string): Record<string, string> {
-  return { 'data-testid': id };
-}
 
 function showError(message: string): void {
   errorMessage.value = message;
@@ -340,7 +336,6 @@ onMounted(() => void loadCatalog());
             :active="view === 'order'"
             :role="role"
             @error="showError"
-            @info="showInfo"
             @clear="clearError"
           />
           <InspectionView
@@ -348,7 +343,6 @@ onMounted(() => void loadCatalog());
             :active="view === 'inspection'"
             :role="role"
             @error="showError"
-            @info="showInfo"
             @clear="clearError"
           />
         </div>

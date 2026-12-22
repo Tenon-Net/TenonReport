@@ -183,64 +183,10 @@ public static class HostApi
         });
 
         api.MapGet("/orders", (HttpContext ctx) =>
-        {
-            var role = Roles.Get(ctx);
-            if (role is not (Roles.Admin or Roles.BusinessUser))
-            {
-                return Forbidden("需要业务用户权限。");
-            }
+            ListDocuments(ctx, SampleDomainData.CreateOrders));
 
-            // 列表按当前角色权限过滤，不向无权角色泄露受限单据的标题、版次或条数等元数据
-            return Results.Ok(SampleDomainData.CreateOrders()
-                .Where(o => Roles.CanAccessOrder(role, o))
-                .Select(o => new
-                {
-                    orderId = o.OrderId,
-                    title = o.Title,
-                    snapshotVersion = o.SnapshotVersion,
-                    itemCount = o.ItemCount,
-                    restricted = o.Restricted
-                }));
-        });
-
-        api.MapPost("/orders/{orderId}/render", async (HttpContext ctx, HostStorageService store, ReportRenderer renderer, string orderId, OrderRenderRequest body) =>
-        {
-            var (order, denied) = ResolveOrder(ctx, orderId);
-            if (denied is not null)
-            {
-                return denied;
-            }
-
-            var published = store.GetPublished(body.TemplateKey, body.TemplateVersion);
-            if (published is null)
-            {
-                return Error(422, "TEMPLATE_NOT_PUBLISHED", $"模板 '{body.TemplateKey}' 尚无可用的已发布版本。");
-            }
-
-            if (string.IsNullOrWhiteSpace(published.CatalogKey))
-            {
-                return Error(
-                    422,
-                    "LEGACY_CATALOG_MIGRATION_REQUIRED",
-                    $"模板 '{body.TemplateKey}' (v{published.Version}) 尚未关联业务数据源，请先确认数据源后再生成。");
-            }
-
-            if (!string.Equals(published.CatalogKey, SampleDomainData.CatalogKey, StringComparison.Ordinal))
-            {
-                return Error(
-                    422,
-                    "TEMPLATE_CATALOG_MISMATCH",
-                    $"模板 '{body.TemplateKey}' 属于 '{published.CatalogKey}' 数据源，不能用于采购单生成。");
-            }
-
-            var label = $"v{published.Version}";
-            var criteriaHash = Sha256Hex($"{orderId}|{order!.SnapshotVersion}|{body.TemplateKey}|{published.Version}|{body.PurposeNote}");
-            var meta = new ArtifactMeta(
-                NewId("art"), "formalCandidate", orderId, order.SnapshotVersion, body.TemplateKey, label, criteriaHash,
-                0, string.Empty, $"{orderId}-{body.TemplateKey}-{label}.pdf", order.Title, DateTimeOffset.UtcNow, body.PurposeNote);
-
-            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, order.Data, store.GetCatalog(SampleDomainData.CatalogKey), meta, BindingMode.Strict));
-        });
+        api.MapPost("/orders/{orderId}/render", (HttpContext ctx, HostStorageService store, ReportRenderer renderer, string orderId, OrderRenderRequest body) =>
+            RenderDocumentAsync(ctx, store, renderer, orderId, body, ResolveOrder, SampleDomainData.CatalogKey, "采购单"));
 
         api.MapPost("/orders/{orderId}/archives", (HttpContext ctx, HostStorageService store, string orderId, ArchiveRequest body) =>
             ArchiveDocument(ctx, store, orderId, body, ResolveOrder));
@@ -254,63 +200,10 @@ public static class HostApi
         // ───── 第二业务样板：巡检报告（复用同一引擎与归档存储，验证公共模块零业务分支）─────
 
         api.MapGet("/inspections", (HttpContext ctx) =>
-        {
-            var role = Roles.Get(ctx);
-            if (role is not (Roles.Admin or Roles.BusinessUser))
-            {
-                return Forbidden("需要业务用户权限。");
-            }
+            ListDocuments(ctx, SampleDomainData.CreateInspections));
 
-            return Results.Ok(SampleDomainData.CreateInspections()
-                .Where(o => Roles.CanAccessOrder(role, o))
-                .Select(o => new
-                {
-                    orderId = o.OrderId,
-                    title = o.Title,
-                    snapshotVersion = o.SnapshotVersion,
-                    itemCount = o.ItemCount,
-                    restricted = o.Restricted
-                }));
-        });
-
-        api.MapPost("/inspections/{inspectionId}/render", async (HttpContext ctx, HostStorageService store, ReportRenderer renderer, string inspectionId, OrderRenderRequest body) =>
-        {
-            var (inspection, denied) = ResolveInspection(ctx, inspectionId);
-            if (denied is not null)
-            {
-                return denied;
-            }
-
-            var published = store.GetPublished(body.TemplateKey, body.TemplateVersion);
-            if (published is null)
-            {
-                return Error(422, "TEMPLATE_NOT_PUBLISHED", $"模板 '{body.TemplateKey}' 尚无可用的已发布版本。");
-            }
-
-            if (string.IsNullOrWhiteSpace(published.CatalogKey))
-            {
-                return Error(
-                    422,
-                    "LEGACY_CATALOG_MIGRATION_REQUIRED",
-                    $"模板 '{body.TemplateKey}' (v{published.Version}) 尚未关联业务数据源，请先确认数据源后再生成。");
-            }
-
-            if (!string.Equals(published.CatalogKey, SampleDomainData.InspectionCatalogKey, StringComparison.Ordinal))
-            {
-                return Error(
-                    422,
-                    "TEMPLATE_CATALOG_MISMATCH",
-                    $"模板 '{body.TemplateKey}' 属于 '{published.CatalogKey}' 数据源，不能用于巡检报告生成。");
-            }
-
-            var label = $"v{published.Version}";
-            var criteriaHash = Sha256Hex($"{inspectionId}|{inspection!.SnapshotVersion}|{body.TemplateKey}|{published.Version}|{body.PurposeNote}");
-            var meta = new ArtifactMeta(
-                NewId("art"), "formalCandidate", inspectionId, inspection.SnapshotVersion, body.TemplateKey, label, criteriaHash,
-                0, string.Empty, $"{inspectionId}-{body.TemplateKey}-{label}.pdf", inspection.Title, DateTimeOffset.UtcNow, body.PurposeNote);
-
-            return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, inspection.Data, store.GetCatalog(SampleDomainData.InspectionCatalogKey), meta, BindingMode.Strict));
-        });
+        api.MapPost("/inspections/{inspectionId}/render", (HttpContext ctx, HostStorageService store, ReportRenderer renderer, string inspectionId, OrderRenderRequest body) =>
+            RenderDocumentAsync(ctx, store, renderer, inspectionId, body, ResolveInspection, SampleDomainData.InspectionCatalogKey, "巡检报告"));
 
         api.MapPost("/inspections/{inspectionId}/archives", (HttpContext ctx, HostStorageService store, string inspectionId, ArchiveRequest body) =>
             ArchiveDocument(ctx, store, inspectionId, body, ResolveInspection));
@@ -461,6 +354,74 @@ public static class HostApi
 
         var saved = store.SaveArtifact(meta with { PageCount = result.PageCount }, result.PdfBytes);
         return new RenderResponse(true, saved, result.Diagnostics);
+    }
+
+    private static IResult ListDocuments(HttpContext ctx, Func<IReadOnlyList<OrderSnapshot>> source)
+    {
+        var role = Roles.Get(ctx);
+        if (role is not (Roles.Admin or Roles.BusinessUser))
+        {
+            return Forbidden("需要业务用户权限。");
+        }
+
+        // 列表按当前角色权限过滤，不向无权角色泄露受限单据的标题、版次或条数等元数据
+        return Results.Ok(source()
+            .Where(o => Roles.CanAccessOrder(role, o))
+            .Select(o => new
+            {
+                orderId = o.OrderId,
+                title = o.Title,
+                snapshotVersion = o.SnapshotVersion,
+                itemCount = o.ItemCount,
+                restricted = o.Restricted
+            }));
+    }
+
+    private static async Task<IResult> RenderDocumentAsync(
+        HttpContext ctx,
+        HostStorageService store,
+        ReportRenderer renderer,
+        string documentId,
+        OrderRenderRequest body,
+        Func<HttpContext, string, (OrderSnapshot? Order, IResult? Denied)> resolver,
+        string expectedCatalogKey,
+        string documentTypeLabel)
+    {
+        var (doc, denied) = resolver(ctx, documentId);
+        if (denied is not null)
+        {
+            return denied;
+        }
+
+        var published = store.GetPublished(body.TemplateKey, body.TemplateVersion);
+        if (published is null)
+        {
+            return Error(422, "TEMPLATE_NOT_PUBLISHED", $"模板 '{body.TemplateKey}' 尚无可用的已发布版本。");
+        }
+
+        if (string.IsNullOrWhiteSpace(published.CatalogKey))
+        {
+            return Error(
+                422,
+                "LEGACY_CATALOG_MIGRATION_REQUIRED",
+                $"模板 '{body.TemplateKey}' (v{published.Version}) 尚未关联业务数据源，请先确认数据源后再生成。");
+        }
+
+        if (!string.Equals(published.CatalogKey, expectedCatalogKey, StringComparison.Ordinal))
+        {
+            return Error(
+                422,
+                "TEMPLATE_CATALOG_MISMATCH",
+                $"模板 '{body.TemplateKey}' 属于 '{published.CatalogKey}' 数据源，不能用于{documentTypeLabel}生成。");
+        }
+
+        var label = $"v{published.Version}";
+        var criteriaHash = Sha256Hex($"{documentId}|{doc!.SnapshotVersion}|{body.TemplateKey}|{published.Version}|{body.PurposeNote}");
+        var meta = new ArtifactMeta(
+            NewId("art"), "formalCandidate", documentId, doc.SnapshotVersion, body.TemplateKey, label, criteriaHash,
+            0, string.Empty, $"{documentId}-{body.TemplateKey}-{label}.pdf", doc.Title, DateTimeOffset.UtcNow, body.PurposeNote);
+
+        return Results.Ok(await RenderAndStoreAsync(renderer, store, published.Template, doc.Data, store.GetCatalog(expectedCatalogKey), meta, BindingMode.Strict));
     }
 
     private static (OrderSnapshot? Order, IResult? Denied) ResolveOrder(HttpContext ctx, string orderId) =>

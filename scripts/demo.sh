@@ -99,14 +99,27 @@ is_port_busy() {
   fi
 }
 
+# 终止指定进程及其子进程；优先按进程组终止（setsid 启动时 PGID == PID），
+# 在无 setsid 的环境（如 macOS）回退使用 pkill -P 递归清理子进程。
 stop_group() {
   local pid="${1:-}"
   if ! is_pid_alive "${pid}"; then
     return 0
   fi
 
-  # 优先按进程组终止（setsid 启动时 PGID == PID），确保 dotnet/node 子进程一并退出
-  kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  local has_pgid=0
+  if command -v setsid >/dev/null 2>&1; then
+    has_pgid=1
+  fi
+
+  if [[ "${has_pgid}" -eq 1 ]]; then
+    kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  else
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -TERM -P "${pid}" 2>/dev/null || true
+    fi
+    kill -TERM "${pid}" 2>/dev/null || true
+  fi
 
   local i
   for i in $(seq 1 20); do
@@ -116,7 +129,40 @@ stop_group() {
     sleep 0.25
   done
 
-  kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+  if [[ "${has_pgid}" -eq 1 ]]; then
+    kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+  else
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -KILL -P "${pid}" 2>/dev/null || true
+    fi
+    kill -KILL "${pid}" 2>/dev/null || true
+  fi
+}
+
+# 轮询等待目标服务通过健康检查；若进程提前退出或超时则打印日志并清理退出。
+wait_service_ready() {
+  local label="$1"
+  local pid="$2"
+  local url="$3"
+  local max_attempts="$4"
+  local log_file="$5"
+
+  local i
+  for i in $(seq 1 "${max_attempts}"); do
+    if ! is_pid_alive "${pid}"; then
+      show_log_tail "${label} log" "${log_file}"
+      echo "错误: ${label}提前退出。" >&2
+      return 1
+    fi
+    if is_http_ready "${url}"; then
+      return 0
+    fi
+    sleep 0.5
+  done
+
+  show_log_tail "${label} log" "${log_file}"
+  echo "错误: 等待${label}就绪超时 (${url})。" >&2
+  return 1
 }
 
 spawn_detached() {
@@ -241,25 +287,7 @@ do_start() {
   echo "[1/2] 启动 .NET 10 示例宿主 (${HOST_URL}) ..."
   host_pid="$(cd "${REPO_ROOT}" && spawn_detached "${HOST_LOG}" dotnet run --project "${REPO_ROOT}/samples/TenonReport.Sample.Host/TenonReport.Sample.Host.csproj" --no-launch-profile --urls "${HOST_URL}")"
 
-  local i
-  local host_ok=0
-  for i in $(seq 1 180); do
-    if ! is_pid_alive "${host_pid}"; then
-      show_log_tail "Host log" "${HOST_LOG}"
-      echo "错误: 后端宿主提前退出。" >&2
-      cleanup_on_error
-      exit 1
-    fi
-    if is_http_ready "${HEALTH_URL}"; then
-      host_ok=1
-      break
-    fi
-    sleep 0.5
-  done
-
-  if [[ "${host_ok}" -ne 1 ]]; then
-    show_log_tail "Host log" "${HOST_LOG}"
-    echo "错误: 等待后端健康检查超时 (${HEALTH_URL})。" >&2
+  if ! wait_service_ready "后端宿主" "${host_pid}" "${HEALTH_URL}" 180 "${HOST_LOG}"; then
     cleanup_on_error
     exit 1
   fi
@@ -267,24 +295,7 @@ do_start() {
   echo "[2/2] 启动 Vue 3 示例前端 (${WEB_URL}) ..."
   web_pid="$(cd "${REPO_ROOT}" && TENON_HOST_URL="${HOST_URL}" spawn_detached "${WEB_LOG}" npm run dev --workspace=tenon-report-sample-web -- --host 127.0.0.1 --port "${WEB_PORT}" --strictPort)"
 
-  local web_ok=0
-  for i in $(seq 1 120); do
-    if ! is_pid_alive "${web_pid}"; then
-      show_log_tail "Web log" "${WEB_LOG}"
-      echo "错误: 前端开发服务器提前退出。" >&2
-      cleanup_on_error
-      exit 1
-    fi
-    if is_http_ready "${WEB_URL}"; then
-      web_ok=1
-      break
-    fi
-    sleep 0.5
-  done
-
-  if [[ "${web_ok}" -ne 1 ]]; then
-    show_log_tail "Web log" "${WEB_LOG}"
-    echo "错误: 等待前端服务就绪超时 (${WEB_URL})。" >&2
+  if ! wait_service_ready "前端开发服务器" "${web_pid}" "${WEB_URL}" 120 "${WEB_LOG}"; then
     cleanup_on_error
     exit 1
   fi
