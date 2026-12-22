@@ -13,14 +13,10 @@ namespace TenonReport.Engine.Tests;
 /// </summary>
 public sealed partial class BindingReliabilityAndStrictModeTests
 {
-    private static ReportRenderer CreateRenderer(ReportFontRegistry registry)
-    {
-        registry.RegisterFontFromFiles("cjk-main", TestFontFixture.ResolveCjkStaticFontPath());
-        return new ReportRenderer(registry);
-    }
+    private static ReportRenderer CreateRenderer(ReportFontRegistry registry) =>
+        TestHelpers.CreateRenderer(registry, "cjk-main");
 
-    private static string NormalizeText(string text) =>
-        WhitespaceRegex().Replace(text, string.Empty);
+    private static string NormalizeText(string text) => TestHelpers.NormalizeText(text);
 
     private static string ExtractAllNormalized(byte[] pdfBytes)
     {
@@ -893,20 +889,6 @@ public sealed partial class BindingReliabilityAndStrictModeTests
         Assert.Contains("业务值原样{page}{totalPage}{{companyName}}{{未闭合", extracted);
     }
 
-    private static string ResolveAcceptanceSampleDirectory()
-    {
-        var current = new DirectoryInfo(AppContext.BaseDirectory);
-        while (current is not null && !File.Exists(Path.Combine(current.FullName, "TenonReport.sln")))
-        {
-            current = current.Parent;
-        }
-
-        var root = current?.FullName ?? AppContext.BaseDirectory;
-        var outputDir = Path.Combine(root, "TestResults", "acceptance-samples");
-        Directory.CreateDirectory(outputDir);
-        return outputDir;
-    }
-
-    [GeneratedRegex(@"\s+", RegexOptions.Compiled)]
-    private static partial Regex WhitespaceRegex();
+    private static string ResolveAcceptanceSampleDirectory() =>
+        TestHelpers.ResolveTestResultsDirectory("acceptance-samples");
 }

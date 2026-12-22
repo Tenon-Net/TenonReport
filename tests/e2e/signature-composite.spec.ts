@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { selectNaiveOption } from './helpers';
+import { selectNaiveOption, waitForPdfRendered } from './helpers';
 
 test('组合签署区与多人集合配置：编辑、保存、刷新重开并生成预览', async ({ page }) => {
   await page.goto('/');
@@ -82,10 +82,6 @@ test('组合签署区与多人集合配置：编辑、保存、刷新重开并�
   await page.getByTestId('designer-preview').click();
   const viewer = page.getByTestId('view-designer').getByTestId('tenon-viewer');
   await expect(viewer.getByTestId('viewer-sha')).toBeVisible();
-  const canvas = viewer.getByTestId('tenon-pdf-canvas');
-  await expect(canvas).toHaveAttribute('data-rendered-page', '1', { timeout: 40_000 });
-  const size = await canvas.evaluate((el: HTMLCanvasElement) => ({ w: el.width, h: el.height }));
-  expect(size.w).toBeGreaterThan(0);
-  expect(size.h).toBeGreaterThan(0);
+  await waitForPdfRendered(viewer, 1);
   await expect(viewer.locator('[data-testid="diag-item"]')).toHaveCount(0);
 });

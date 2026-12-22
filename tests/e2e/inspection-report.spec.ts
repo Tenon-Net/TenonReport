@@ -1,23 +1,5 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import { readNaiveOptions, selectNaiveOption } from './helpers';
-
-async function waitForPdfRendered(viewer: Locator, pageNumber = 1): Promise<void> {
-  const canvas = viewer.getByTestId('tenon-pdf-canvas');
-  await expect(canvas).toHaveAttribute('data-rendered-page', String(pageNumber), { timeout: 40_000 });
-  const size = await canvas.evaluate((el: HTMLCanvasElement) => ({ w: el.width, h: el.height }));
-  expect(size.w).toBeGreaterThan(0);
-  expect(size.h).toBeGreaterThan(0);
-}
-
-async function downloadAndHash(page: Page, trigger: () => Promise<void>): Promise<string> {
-  const [download] = await Promise.all([page.waitForEvent('download'), trigger()]);
-  const filePath = await download.path();
-  expect(filePath).toBeTruthy();
-  const content = await readFile(filePath!);
-  return createHash('sha256').update(content).digest('hex');
-}
+import { expect, test } from '@playwright/test';
+import { downloadAndHash, readNaiveOptions, selectNaiveOption, waitForPdfRendered } from './helpers';
 
 test('巡检报告设计器：切换巡检模板、预览短/长中文多页样张、未授权图片与缺必填嵌套列定位', async ({ page }) => {
   await page.goto('/');

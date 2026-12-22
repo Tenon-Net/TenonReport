@@ -29,16 +29,13 @@ public sealed partial class Phase1AuditRegressionTests
     [GeneratedRegex(@"SUMMARY(\d{2})")]
     private static partial Regex SummaryMarker();
 
-    private static ReportRenderer CreateRenderer(ReportFontRegistry registry)
-    {
-        registry.RegisterFontFromFiles("cjk-main", TestFontFixture.ResolveCjkStaticFontPath());
-        return new ReportRenderer(registry);
-    }
+    private static ReportRenderer CreateRenderer(ReportFontRegistry registry) =>
+        TestHelpers.CreateRenderer(registry, "cjk-main");
 
     private static string PageText(byte[] pdf, int page)
     {
         using var doc = PdfDocument.Open(pdf);
-        return Whitespace().Replace(doc.GetPage(page).Text, string.Empty);
+        return TestHelpers.NormalizeText(doc.GetPage(page).Text);
     }
 
     private static string AllText(byte[] pdf)

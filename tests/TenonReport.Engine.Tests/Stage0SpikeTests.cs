@@ -597,14 +597,10 @@ public sealed partial class Stage0SpikeTests
         });
     }
 
-    private static string NormalizeText(string text) =>
-        WhitespaceRegex().Replace(text, string.Empty);
+    private static string NormalizeText(string text) => TestHelpers.NormalizeText(text);
 
     private static string FormatDiagnostics(IReadOnlyList<RenderDiagnostic> diagnostics) =>
-        string.Join("; ", diagnostics.Select(d => $"[{d.Severity}/{d.Code}/{d.Stage}] {d.BlockId}:{d.ColumnId}:{d.FieldKey} - {d.Message}"));
-
-    [GeneratedRegex(@"\s+", RegexOptions.Compiled)]
-    private static partial Regex WhitespaceRegex();
+        TestHelpers.FormatDiagnostics(diagnostics);
 
     [GeneratedRegex(@"R(\d{4})Z", RegexOptions.Compiled)]
     private static partial Regex RowMarkerRegex();

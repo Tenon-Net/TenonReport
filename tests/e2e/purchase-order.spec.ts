@@ -1,27 +1,7 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { expect, test, type Download, type Locator, type Page } from '@playwright/test';
-import { readNaiveOptions, selectNaiveOption } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { downloadAndHash, readNaiveOptions, selectNaiveOption, waitForPdfRendered } from './helpers';
 
 test.describe.configure({ mode: 'serial' });
-
-let designedTemplateKey = '';
-
-const sha256 = (buffer: Buffer): string => createHash('sha256').update(buffer).digest('hex');
-
-async function downloadAndHash(page: Page, trigger: () => Promise<void>): Promise<string> {
-  const [download] = (await Promise.all([page.waitForEvent('download'), trigger()])) as [Download, void];
-  const path = await download.path();
-  return sha256(readFileSync(path));
-}
-
-async function waitForPdfRendered(viewer: Locator, pageNumber = 1): Promise<void> {
-  const canvas = viewer.getByTestId('tenon-pdf-canvas');
-  await expect(canvas).toHaveAttribute('data-rendered-page', String(pageNumber), { timeout: 40_000 });
-  const size = await canvas.evaluate((el) => ({ w: (el as HTMLCanvasElement).width, h: (el as HTMLCanvasElement).height }));
-  expect(size.w).toBeGreaterThan(0);
-  expect(size.h).toBeGreaterThan(0);
-}
 
 const designerViewer = (page: Page) => page.getByTestId('view-designer').getByTestId('tenon-viewer');
 
@@ -36,8 +16,8 @@ test('从空白 A4 设计采购单，撤销重做，保存并刷新后重开', a
   await page.getByTestId('designer-create-blank').click();
   await expect(page.getByTestId('designer-template-name')).toHaveText('E2E 采购单');
   await expect(page.getByTestId('canvas-empty')).toBeVisible();
-  designedTemplateKey = (await page.getByTestId('designer-template-select').getAttribute('data-value')) ?? '';
-  expect(designedTemplateKey).toMatch(/^tpl-/);
+  const createdTemplateKey = (await page.getByTestId('designer-template-select').getAttribute('data-value')) ?? '';
+  expect(createdTemplateKey).toMatch(/^tpl-/);
 
   // 标题
   await page.getByTestId('tab-structure').click();

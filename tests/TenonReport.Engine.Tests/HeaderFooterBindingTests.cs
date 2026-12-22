@@ -849,26 +849,11 @@ public sealed partial class HeaderFooterBindingTests
         }
     }
 
-    private static string ResolveAcceptanceSampleDirectory()
-    {
-        var current = new DirectoryInfo(AppContext.BaseDirectory);
-        while (current is not null && !File.Exists(Path.Combine(current.FullName, "TenonReport.sln")))
-        {
-            current = current.Parent;
-        }
+    private static string ResolveAcceptanceSampleDirectory() =>
+        TestHelpers.ResolveTestResultsDirectory("acceptance-samples");
 
-        var root = current?.FullName ?? AppContext.BaseDirectory;
-        var outputDir = Path.Combine(root, "TestResults", "acceptance-samples");
-        Directory.CreateDirectory(outputDir);
-        return outputDir;
-    }
-
-    private static string NormalizeText(string text) =>
-        WhitespaceRegex().Replace(text, string.Empty);
+    private static string NormalizeText(string text) => TestHelpers.NormalizeText(text);
 
     private static string FormatDiagnostics(IReadOnlyList<RenderDiagnostic> diagnostics) =>
-        string.Join("; ", diagnostics.Select(d => $"[{d.Severity}/{d.Code}/{d.Stage}] {d.BlockId}:{d.ColumnId}:{d.FieldKey}@p{d.PageNumber} - {d.Message}"));
-
-    [GeneratedRegex(@"\s+", RegexOptions.Compiled)]
-    private static partial Regex WhitespaceRegex();
+        TestHelpers.FormatDiagnostics(diagnostics, includePageNumber: true);
 }

@@ -6,7 +6,7 @@
     "samples/tenon-report-sample-web"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspace=@tenon-report/vue && npm run typecheck --workspace=tenon-report-sample-web",
+    "typecheck": "npm run typecheck --workspace=@tenon-report/vue && npm run typecheck --workspace=tenon-report-sample-web && tsc -p tests/e2e/tsconfig.json",
     "test": "npm run test --workspace=@tenon-report/vue",
     "build": "npm run build --workspace=@tenon-report/vue && npm run build --workspace=tenon-report-sample-web",
     "test:e2e": "playwright test"

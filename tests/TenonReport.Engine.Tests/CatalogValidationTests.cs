@@ -37,11 +37,8 @@ public sealed class CatalogValidationTests
         ]
     };
 
-    private static ReportRenderer CreateRenderer(ReportFontRegistry registry)
-    {
-        registry.RegisterFontFromFiles("cjk-main", TestFontFixture.ResolveCjkStaticFontPath());
-        return new ReportRenderer(registry);
-    }
+    private static ReportRenderer CreateRenderer(ReportFontRegistry registry) =>
+        TestHelpers.CreateRenderer(registry, "cjk-main");
 
     [Fact]
     public void RenamingCatalogLabels_DoesNotAffectBindings()

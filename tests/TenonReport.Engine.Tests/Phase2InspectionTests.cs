@@ -21,19 +21,8 @@ public sealed partial class Phase2InspectionTests
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();
 
-    private static ReportRenderer CreateRenderer(ReportFontRegistry registry, bool latinOnly = false)
-    {
-        if (latinOnly)
-        {
-            registry.RegisterFontFromFiles("default-cjk", TestFontFixture.ResolveLatinOnlyFontPath());
-        }
-        else
-        {
-            registry.RegisterFontFromFiles("default-cjk", TestFontFixture.ResolveCjkStaticFontPath());
-        }
-
-        return new ReportRenderer(registry);
-    }
+    private static ReportRenderer CreateRenderer(ReportFontRegistry registry, bool latinOnly = false) =>
+        TestHelpers.CreateRenderer(registry, "default-cjk", latinOnly);
 
     private static string PageText(byte[] pdf, int page)
     {
@@ -1079,19 +1068,5 @@ public sealed partial class Phase2InspectionTests
         Assert.Empty(violations);
     }
 
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "TenonReport.sln")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new InvalidOperationException("未找到仓库根目录（TenonReport.sln）。");
-    }
+    private static string FindRepoRoot() => TestHelpers.FindRepoRoot();
 }
