@@ -17,7 +17,6 @@ internal sealed record LayoutTextLine(
     float BaselineY,
     float MaxWidth,
     float FontSizePt,
-    bool Bold,
     TextAlign Align,
     MeasuredLine Line,
     string ColorHex = "#111827");

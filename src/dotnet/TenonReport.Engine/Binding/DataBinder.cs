@@ -9,145 +9,6 @@ using TenonReport.Engine.Rendering;
 
 namespace TenonReport.Engine.Binding;
 
-internal abstract record BoundBlock(string BlockId, string Label);
-
-internal sealed record BoundTitleBlock(
-    string BlockId,
-    string Label,
-    string Text,
-    float FontSizePt,
-    bool Bold,
-    TextAlign Align,
-    bool KeepWithNext) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundParagraphBlock(
-    string BlockId,
-    string Label,
-    string Text,
-    float FontSizePt,
-    float LineHeightMultiplier,
-    bool KeepWithNext) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundFieldGridEntry(string ItemId, string FieldKey, string Label, string Value);
-
-internal sealed record BoundFieldGridBlock(
-    string BlockId,
-    string Label,
-    int Columns,
-    float FontSizePt,
-    IReadOnlyList<BoundFieldGridEntry> Entries) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundTableCell(string ColumnId, string FieldKey, string Text, TextAlign Align, bool AllowRowSplit, string? ContinuationPrefix);
-
-internal sealed record BoundTableRow(string RecordKey, IReadOnlyList<BoundTableCell> Cells);
-
-internal sealed record BoundTableSummaryCell(string ColumnId, string Text, TextAlign Align);
-
-internal sealed record BoundTableBlock(
-    string BlockId,
-    string Label,
-    TableBlock Definition,
-    IReadOnlyList<BoundTableRow> Rows,
-    IReadOnlyList<BoundTableSummaryCell> SummaryCells) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundSignatureEntry(string Name, string Department, string Date);
-
-internal sealed record BoundSignatureSlot(
-    string SlotId,
-    string RoleTitle,
-    string NameText,
-    string DateText,
-    float MinHeightMm,
-    bool IsMultiEntry,
-    IReadOnlyList<BoundSignatureEntry> Entries,
-    string? BlankHint,
-    SignatureSlotPlacement Placement);
-
-internal sealed record BoundSignatureGridBlock(
-    string BlockId,
-    string Label,
-    int Columns,
-    float FontSizePt,
-    KeepTogetherMode KeepTogether,
-    IReadOnlyList<BoundSignatureSlot> Slots,
-    SignatureLayoutMode LayoutMode,
-    string? HeaderText,
-    float LeftColumnWeight,
-    float RightColumnWeight,
-    int LeftColumns,
-    int RightColumns) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundImageBlock(
-    string BlockId,
-    string Label,
-    bool HasImage,
-    byte[]? ImageBytes,
-    int IntrinsicWidth,
-    int IntrinsicHeight,
-    float WidthMm,
-    float HeightMm,
-    TextAlign Align,
-    string? CaptionText,
-    float CaptionFontSizePt) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundCheckOption(string OptionKey, string Label, bool Checked);
-
-internal sealed record BoundCheckGroupBlock(
-    string BlockId,
-    string Label,
-    string FieldKey,
-    int Columns,
-    float FontSizePt,
-    IReadOnlyList<BoundCheckOption> Options) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundGroupInstance(
-    string RecordKey,
-    string? HeaderText,
-    string? FooterText,
-    IReadOnlyList<BoundBlock> Children);
-
-internal sealed record BoundGroupBlock(
-    string BlockId,
-    string Label,
-    GroupBlock Definition,
-    IReadOnlyList<BoundGroupInstance> Instances) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundBarcodeBlock(
-    string BlockId,
-    string Label,
-    BarcodeSymbology Symbology,
-    bool HasValue,
-    string? PayloadText,
-    bool[]? Bars1D,
-    bool[,]? Matrix2D,
-    int QuietZoneModules,
-    float WidthMm,
-    float HeightMm,
-    TextAlign Align,
-    bool ShowValueText,
-    float ValueFontSizePt,
-    string? CaptionText,
-    float CaptionFontSizePt) : BoundBlock(BlockId, Label);
-
-internal sealed record BoundBandSegment(
-    string ColumnId,
-    string RegionLabel,
-    TextAlign Align,
-    IReadOnlyList<BandTemplateToken> Tokens);
-
-internal sealed record BoundHeaderFooterBand(
-    string BandId,
-    string BandLabel,
-    float FontSizePt,
-    float HeightMm,
-    IReadOnlyList<BoundBandSegment> Segments);
-
-internal sealed record BoundDocument(
-    ReportTemplate Template,
-    IReadOnlyList<BoundBlock> Blocks,
-    BoundHeaderFooterBand? Header = null,
-    BoundHeaderFooterBand? Footer = null);
-
 internal sealed partial class DataBinder
 {
     private static readonly string[] DateOnlyFormats =
@@ -394,34 +255,7 @@ internal sealed partial class DataBinder
         FieldDescriptor? datasetDescriptor = null;
         catalogScopeStack?[0].TryGetValue(block.DatasetKey, out datasetDescriptor);
 
-        if (!TryResolvePropertyPath(currentScope, block.DatasetKey, out var datasetElement) ||
-            datasetElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-        {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                Stage = RenderStage.Binding,
-                BlockId = block.BlockId,
-                FieldKey = block.DatasetKey,
-                RecordKey = parentRecordKey,
-                Message = $"明细表 '{block.Label}' 绑定的集合字段 '{FormatFieldDisplay(block.DatasetKey, datasetDescriptor)}' 缺失或为空值。"
-            });
-        }
-        else if (datasetElement.ValueKind != JsonValueKind.Array)
-        {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                Stage = RenderStage.Binding,
-                BlockId = block.BlockId,
-                FieldKey = block.DatasetKey,
-                RecordKey = parentRecordKey,
-                Message = $"明细表 '{block.Label}' 绑定的字段“{FormatFieldDisplay(block.DatasetKey, datasetDescriptor)}”期望 Collection（Array），实际 {DescribeJsonKind(datasetElement.ValueKind)}。"
-            });
-        }
-        else
+        if (TryResolveCollectionElement(currentScope, block.BlockId, block.Label, "明细表", block.DatasetKey, datasetDescriptor, parentRecordKey, diagnostics, out var datasetElement))
         {
             var childScope = catalogScopeStack is null ? null : TemplateValidator.IndexFields(datasetDescriptor?.Children);
             IReadOnlyList<Dictionary<string, FieldDescriptor>>? rowCatalogStack = childScope is null ? null : [childScope];
@@ -857,107 +691,21 @@ internal sealed partial class DataBinder
         }
         else
         {
-            var fieldKey = block.ResourceKeyField!;
-            var exists = TryResolveScopedElement(scopeStack, catalogScopeStack, fieldKey, mode, out var value, out var descriptor);
-            var effectiveRequired = block.Required || (descriptor?.Required ?? false);
-            var fieldDisplay = FormatFieldDisplay(fieldKey, descriptor);
-
-            if (!exists || value.ValueKind == JsonValueKind.Undefined)
+            if (!TryBindRequiredStringField(
+                    scopeStack,
+                    catalogScopeStack,
+                    block.BlockId,
+                    block.Label,
+                    "图片区块",
+                    "必填图片资源字段",
+                    block.ResourceKeyField!,
+                    block.Required,
+                    trimValue: true,
+                    currentRecordKey,
+                    mode,
+                    diagnostics,
+                    out resolvedKey))
             {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"图片区块“{block.Label}”：必填图片资源字段“{fieldDisplay}”缺失。"
-                    });
-                }
-                else if (mode == BindingMode.Strict && catalogScopeStack is null)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.UNDEFINED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"图片区块“{block.Label}”：字段“{fieldDisplay}”在当前数据上下文中不存在。"
-                    });
-                }
-
-                return new BoundImageBlock(block.BlockId, block.Label, false, null, 0, 0, block.WidthMm, block.HeightMm, block.Align, null, block.CaptionFontSizePt);
-            }
-
-            if (value.ValueKind == JsonValueKind.Null)
-            {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"图片区块“{block.Label}”：必填图片资源字段“{fieldDisplay}”为空值（null）。"
-                    });
-                }
-                else if (mode == BindingMode.Strict && descriptor is { Nullable: false })
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"图片区块“{block.Label}”：字段“{fieldDisplay}”声明为不可空（Nullable=false），实际收到 null。"
-                    });
-                }
-
-                return new BoundImageBlock(block.BlockId, block.Label, false, null, 0, 0, block.WidthMm, block.HeightMm, block.Align, null, block.CaptionFontSizePt);
-            }
-
-            if (value.ValueKind != JsonValueKind.String)
-            {
-                diagnostics.Add(new RenderDiagnostic
-                {
-                    Severity = DiagnosticSeverity.Error,
-                    Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                    Stage = RenderStage.Binding,
-                    BlockId = block.BlockId,
-                    FieldKey = fieldKey,
-                    RecordKey = currentRecordKey,
-                    Message = $"图片区块“{block.Label}”：字段“{fieldDisplay}”期望 String，实际 {DescribeJsonKind(value.ValueKind)}。"
-                });
-                return new BoundImageBlock(block.BlockId, block.Label, false, null, 0, 0, block.WidthMm, block.HeightMm, block.Align, null, block.CaptionFontSizePt);
-            }
-
-            resolvedKey = value.GetString()?.Trim();
-            if (string.IsNullOrEmpty(resolvedKey))
-            {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"图片区块“{block.Label}”：必填图片资源字段“{fieldDisplay}”为空字符串或仅包含空白字符。"
-                    });
-                }
-
                 return new BoundImageBlock(block.BlockId, block.Label, false, null, 0, 0, block.WidthMm, block.HeightMm, block.Align, null, block.CaptionFontSizePt);
             }
         }
@@ -1087,107 +835,21 @@ internal sealed partial class DataBinder
         string? payload;
         if (!string.IsNullOrWhiteSpace(block.FieldKey))
         {
-            var fieldKey = block.FieldKey;
-            var exists = TryResolveScopedElement(scopeStack, catalogScopeStack, fieldKey, mode, out var value, out var descriptor);
-            var effectiveRequired = block.Required || (descriptor?.Required ?? false);
-            var fieldDisplay = FormatFieldDisplay(fieldKey, descriptor);
-
-            if (!exists || value.ValueKind == JsonValueKind.Undefined)
+            if (!TryBindRequiredStringField(
+                    scopeStack,
+                    catalogScopeStack,
+                    block.BlockId,
+                    block.Label,
+                    "条码区块",
+                    "必填条码字段",
+                    block.FieldKey,
+                    block.Required,
+                    trimValue: false,
+                    currentRecordKey,
+                    mode,
+                    diagnostics,
+                    out payload))
             {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”缺失。"
-                    });
-                }
-                else if (mode == BindingMode.Strict && catalogScopeStack is null)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.UNDEFINED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”在当前数据上下文中不存在。"
-                    });
-                }
-
-                return EmptyResult();
-            }
-
-            if (value.ValueKind == JsonValueKind.Null)
-            {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”为空值（null）。"
-                    });
-                }
-                else if (mode == BindingMode.Strict && descriptor is { Nullable: false })
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”声明为不可空（Nullable=false），实际收到 null。"
-                    });
-                }
-
-                return EmptyResult();
-            }
-
-            if (value.ValueKind != JsonValueKind.String)
-            {
-                diagnostics.Add(new RenderDiagnostic
-                {
-                    Severity = DiagnosticSeverity.Error,
-                    Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                    Stage = RenderStage.Binding,
-                    BlockId = block.BlockId,
-                    FieldKey = fieldKey,
-                    RecordKey = currentRecordKey,
-                    Message = $"条码区块“{block.Label}”：字段“{fieldDisplay}”期望 String，实际 {DescribeJsonKind(value.ValueKind)}。"
-                });
-                return EmptyResult();
-            }
-
-            payload = value.GetString();
-            if (string.IsNullOrWhiteSpace(payload))
-            {
-                if (effectiveRequired)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                        Stage = RenderStage.Binding,
-                        BlockId = block.BlockId,
-                        FieldKey = fieldKey,
-                        RecordKey = currentRecordKey,
-                        Message = $"条码区块“{block.Label}”：必填条码字段“{fieldDisplay}”为空字符串或仅包含空白字符。"
-                    });
-                }
-
                 return EmptyResult();
             }
         }
@@ -1594,34 +1256,8 @@ internal sealed partial class DataBinder
         FieldDescriptor? datasetDescriptor = null;
         catalogScopeStack?[0].TryGetValue(block.DatasetKey, out datasetDescriptor);
 
-        if (!TryResolvePropertyPath(currentScope, block.DatasetKey, out var datasetElement) ||
-            datasetElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        if (!TryResolveCollectionElement(currentScope, block.BlockId, block.Label, "分组区块", block.DatasetKey, datasetDescriptor, parentRecordKey, diagnostics, out var datasetElement))
         {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                Stage = RenderStage.Binding,
-                BlockId = block.BlockId,
-                FieldKey = block.DatasetKey,
-                RecordKey = parentRecordKey,
-                Message = $"分组区块 '{block.Label}' 绑定的集合字段 '{FormatFieldDisplay(block.DatasetKey, datasetDescriptor)}' 缺失或为空值。"
-            });
-            return new BoundGroupBlock(block.BlockId, block.Label, block, instances);
-        }
-
-        if (datasetElement.ValueKind != JsonValueKind.Array)
-        {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                Stage = RenderStage.Binding,
-                BlockId = block.BlockId,
-                FieldKey = block.DatasetKey,
-                RecordKey = parentRecordKey,
-                Message = $"分组区块 '{block.Label}' 绑定的字段“{FormatFieldDisplay(block.DatasetKey, datasetDescriptor)}”期望 Collection（Array），实际 {DescribeJsonKind(datasetElement.ValueKind)}。"
-            });
             return new BoundGroupBlock(block.BlockId, block.Label, block, instances);
         }
 
@@ -2581,6 +2217,118 @@ internal sealed partial class DataBinder
         }
 
         result = current;
+        return true;
+    }
+
+    private static bool TryBindRequiredStringField(
+        IReadOnlyList<JsonElement> scopeStack,
+        IReadOnlyList<Dictionary<string, FieldDescriptor>>? catalogScopeStack,
+        string blockId,
+        string blockLabel,
+        string blockKindLabel,
+        string requiredFieldLabel,
+        string fieldKey,
+        bool blockRequired,
+        bool trimValue,
+        string? currentRecordKey,
+        BindingMode mode,
+        List<RenderDiagnostic> diagnostics,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? resolvedValue)
+    {
+        resolvedValue = null;
+        var exists = TryResolveScopedElement(scopeStack, catalogScopeStack, fieldKey, mode, out var value, out var descriptor);
+        var effectiveRequired = blockRequired || (descriptor?.Required ?? false);
+        var fieldDisplay = FormatFieldDisplay(fieldKey, descriptor);
+
+        if (!exists || value.ValueKind == JsonValueKind.Undefined)
+        {
+            if (effectiveRequired)
+            {
+                diagnostics.Add(EngineDiagnostics.MissingRequired(
+                    blockId, null, fieldKey, currentRecordKey,
+                    $"{blockKindLabel}“{blockLabel}”：{requiredFieldLabel}“{fieldDisplay}”缺失。"));
+            }
+            else if (mode == BindingMode.Strict && catalogScopeStack is null)
+            {
+                diagnostics.Add(EngineDiagnostics.UndefinedField(
+                    blockId, null, fieldKey, currentRecordKey,
+                    $"{blockKindLabel}“{blockLabel}”：字段“{fieldDisplay}”在当前数据上下文中不存在。"));
+            }
+
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.Null)
+        {
+            if (effectiveRequired)
+            {
+                diagnostics.Add(EngineDiagnostics.MissingRequired(
+                    blockId, null, fieldKey, currentRecordKey,
+                    $"{blockKindLabel}“{blockLabel}”：{requiredFieldLabel}“{fieldDisplay}”为空值（null）。"));
+            }
+            else if (mode == BindingMode.Strict && descriptor is { Nullable: false })
+            {
+                diagnostics.Add(EngineDiagnostics.TypeMismatch(
+                    blockId, null, fieldKey, currentRecordKey,
+                    $"{blockKindLabel}“{blockLabel}”：字段“{fieldDisplay}”声明为不可空（Nullable=false），实际收到 null。"));
+            }
+
+            return false;
+        }
+
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            diagnostics.Add(EngineDiagnostics.TypeMismatch(
+                blockId, null, fieldKey, currentRecordKey,
+                $"{blockKindLabel}“{blockLabel}”：字段“{fieldDisplay}”期望 String，实际 {DescribeJsonKind(value.ValueKind)}。"));
+            return false;
+        }
+
+        var text = trimValue ? value.GetString()?.Trim() : value.GetString();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            if (effectiveRequired)
+            {
+                diagnostics.Add(EngineDiagnostics.MissingRequired(
+                    blockId, null, fieldKey, currentRecordKey,
+                    $"{blockKindLabel}“{blockLabel}”：{requiredFieldLabel}“{fieldDisplay}”为空字符串或仅包含空白字符。"));
+            }
+
+            return false;
+        }
+
+        resolvedValue = text;
+        return true;
+    }
+
+    private static bool TryResolveCollectionElement(
+        JsonElement currentScope,
+        string blockId,
+        string blockLabel,
+        string blockKindLabel,
+        string datasetKey,
+        FieldDescriptor? datasetDescriptor,
+        string? parentRecordKey,
+        List<RenderDiagnostic> diagnostics,
+        out JsonElement datasetElement)
+    {
+        if (!TryResolvePropertyPath(currentScope, datasetKey, out datasetElement) ||
+            datasetElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            diagnostics.Add(EngineDiagnostics.MissingRequired(
+                blockId, null, datasetKey, parentRecordKey,
+                $"{blockKindLabel} '{blockLabel}' 绑定的集合字段 '{FormatFieldDisplay(datasetKey, datasetDescriptor)}' 缺失或为空值。"));
+            return false;
+        }
+
+        if (datasetElement.ValueKind != JsonValueKind.Array)
+        {
+            diagnostics.Add(EngineDiagnostics.TypeMismatch(
+                blockId, null, datasetKey, parentRecordKey,
+                $"{blockKindLabel} '{blockLabel}' 绑定的字段“{FormatFieldDisplay(datasetKey, datasetDescriptor)}”期望 Collection（Array），实际 {DescribeJsonKind(datasetElement.ValueKind)}。"));
+            return false;
+        }
+
         return true;
     }
 }

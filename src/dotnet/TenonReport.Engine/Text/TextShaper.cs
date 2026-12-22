@@ -23,7 +23,6 @@ internal sealed class TextShaper
         string? rawText,
         RegisteredFontFamily family,
         float fontSizePt,
-        bool bold,
         float maxWidthPt,
         TextMeasureContext context,
         List<RenderDiagnostic> diagnostics)
@@ -52,8 +51,8 @@ internal sealed class TextShaper
                 continue;
             }
 
-            var runs = SegmentAndValidateGlyphs(cleaned, family, fontSizePt, bold, context, diagnostics);
-            var wrapped = WrapRunsToLines(runs, fontSizePt, bold, maxWidthPt);
+            var runs = SegmentAndValidateGlyphs(cleaned, family, fontSizePt, context, diagnostics);
+            var wrapped = WrapRunsToLines(runs, fontSizePt, maxWidthPt);
             allLines.AddRange(wrapped);
         }
 
@@ -99,7 +98,6 @@ internal sealed class TextShaper
         string text,
         RegisteredFontFamily family,
         float fontSizePt,
-        bool bold,
         TextMeasureContext context,
         List<RenderDiagnostic> diagnostics)
     {
@@ -121,7 +119,7 @@ internal sealed class TextShaper
             {
                 var segmentText = currentBuffer.ToString();
                 ValidateShapedRun(segmentText, currentFace, missingChars);
-                runs.Add(new ShapedRun(segmentText, currentFace, MeasureRunWidth(segmentText, currentFace, fontSizePt, bold)));
+                runs.Add(new ShapedRun(segmentText, currentFace, MeasureRunWidth(segmentText, currentFace, fontSizePt)));
                 currentBuffer.Clear();
             }
 
@@ -133,7 +131,7 @@ internal sealed class TextShaper
         {
             var segmentText = currentBuffer.ToString();
             ValidateShapedRun(segmentText, currentFace, missingChars);
-            runs.Add(new ShapedRun(segmentText, currentFace, MeasureRunWidth(segmentText, currentFace, fontSizePt, bold)));
+            runs.Add(new ShapedRun(segmentText, currentFace, MeasureRunWidth(segmentText, currentFace, fontSizePt)));
         }
 
         if (missingChars.Count > 0)
@@ -203,7 +201,6 @@ internal sealed class TextShaper
     private static List<MeasuredLine> WrapRunsToLines(
         List<ShapedRun> runs,
         float fontSizePt,
-        bool bold,
         float maxWidthPt)
     {
         var effectiveMaxWidth = Math.Max(0f, maxWidthPt);
@@ -216,7 +213,7 @@ internal sealed class TextShaper
             var tokens = TokenizeForWrap(run.Text);
             foreach (var token in tokens)
             {
-                var tokenWidth = MeasureRunWidth(token, run.Face, fontSizePt, bold);
+                var tokenWidth = MeasureRunWidth(token, run.Face, fontSizePt);
                 if (currentWidth + tokenWidth <= effectiveMaxWidth + 0.01f)
                 {
                     AppendToRunList(currentLineRuns, token, run.Face, tokenWidth);
@@ -236,7 +233,7 @@ internal sealed class TextShaper
                     var trimmedToken = token.TrimStart(' ');
                     if (trimmedToken.Length > 0)
                     {
-                        var trimmedWidth = MeasureRunWidth(trimmedToken, run.Face, fontSizePt, bold);
+                        var trimmedWidth = MeasureRunWidth(trimmedToken, run.Face, fontSizePt);
                         AppendToRunList(currentLineRuns, trimmedToken, run.Face, trimmedWidth);
                         currentWidth = trimmedWidth;
                     }
@@ -252,7 +249,7 @@ internal sealed class TextShaper
                     }
 
                     var ch = rune.ToString();
-                    var chWidth = MeasureRunWidth(ch, run.Face, fontSizePt, bold);
+                    var chWidth = MeasureRunWidth(ch, run.Face, fontSizePt);
                     if (currentLineRuns.Count > 0 && currentWidth + chWidth > effectiveMaxWidth + 0.01f)
                     {
                         lines.Add(new MeasuredLine(currentLineRuns, currentWidth));
@@ -336,20 +333,23 @@ internal sealed class TextShaper
         runs.Add(new ShapedRun(text, face, widthPt));
     }
 
-    internal static float MeasureRunWidth(string text, RegisteredFontFace face, float fontSizePt, bool bold)
+    internal static float MeasureRunWidth(string text, RegisteredFontFace face, float fontSizePt)
     {
         if (string.IsNullOrEmpty(text))
         {
             return 0f;
         }
 
-        using var skFont = CreateSkFont(face, fontSizePt, bold);
+        using var skFont = CreateSkFont(face, fontSizePt);
         return skFont.MeasureText(text);
     }
 
-    internal static SKFont CreateSkFont(RegisteredFontFace face, float fontSizePt, bool bold)
+    /// <summary>
+    /// 禁用伪粗体（Embolden = false）：Skia PDF 后端会对伪粗体降级输出 Type3 轮廓字体，
+    /// 破坏文本可检索性与子集体积。如需真实粗体字重，后续应通过独立粗体字体文件注册实现。
+    /// </summary>
+    internal static SKFont CreateSkFont(RegisteredFontFace face, float fontSizePt)
     {
-        _ = bold;
         return new SKFont(face.Typeface, fontSizePt)
         {
             Edging = SKFontEdging.Antialias,

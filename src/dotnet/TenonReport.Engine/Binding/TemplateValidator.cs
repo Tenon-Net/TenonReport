@@ -657,49 +657,18 @@ internal static class TemplateValidator
         {
             if (!string.IsNullOrWhiteSpace(slot.EntriesFieldKey))
             {
-                if (!TryResolveScalarDescriptor(scopeChain, slot.EntriesFieldKey, out var dataset, out var traversedCollection))
+                if (!TryValidateCollectionDataset(
+                        scopeChain,
+                        slot.EntriesFieldKey,
+                        signature.BlockId,
+                        slot.SlotId,
+                        usePathLookup: true,
+                        missingMessage: $"在字段目录中找不到签署记录集合 '{slot.EntriesFieldKey}'，请重新绑定。",
+                        notCollectionMessage: $"字段 '{slot.EntriesFieldKey}' 不是集合类型，不能用于多人签署记录绑定。",
+                        traversedCollectionMessage: $"签字格 '{slot.RoleTitle}' 的集合路径 '{slot.EntriesFieldKey}' 不能穿过其他集合字段。",
+                        diagnostics,
+                        out var dataset))
                 {
-                    if (traversedCollection)
-                    {
-                        diagnostics.Add(new RenderDiagnostic
-                        {
-                            Severity = DiagnosticSeverity.Error,
-                            Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                            Stage = RenderStage.Schema,
-                            BlockId = signature.BlockId,
-                            ColumnId = slot.SlotId,
-                            FieldKey = slot.EntriesFieldKey,
-                            Message = $"签字格 '{slot.RoleTitle}' 的集合路径 '{slot.EntriesFieldKey}' 不能穿过其他集合字段。"
-                        });
-                    }
-                    else
-                    {
-                        diagnostics.Add(new RenderDiagnostic
-                        {
-                            Severity = DiagnosticSeverity.Error,
-                            Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                            Stage = RenderStage.Schema,
-                            BlockId = signature.BlockId,
-                            ColumnId = slot.SlotId,
-                            FieldKey = slot.EntriesFieldKey,
-                            Message = $"在字段目录中找不到签署记录集合 '{slot.EntriesFieldKey}'，请重新绑定。"
-                        });
-                    }
-                    continue;
-                }
-
-                if (dataset!.DataType != FieldDataType.Collection)
-                {
-                    diagnostics.Add(new RenderDiagnostic
-                    {
-                        Severity = DiagnosticSeverity.Error,
-                        Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                        Stage = RenderStage.Schema,
-                        BlockId = signature.BlockId,
-                        ColumnId = slot.SlotId,
-                        FieldKey = slot.EntriesFieldKey,
-                        Message = $"字段 '{slot.EntriesFieldKey}' 不是集合类型，不能用于多人签署记录绑定。"
-                    });
                     continue;
                 }
 
@@ -825,32 +794,18 @@ internal static class TemplateValidator
             return;
         }
 
-        var currentScope = scopeChain[0];
-        if (!currentScope.TryGetValue(group.DatasetKey, out var dataset))
+        if (!TryValidateCollectionDataset(
+                scopeChain,
+                group.DatasetKey,
+                group.BlockId,
+                columnId: null,
+                usePathLookup: false,
+                missingMessage: $"在当前字段目录作用域中找不到分组集合 '{group.DatasetKey}'，请重新绑定分组 '{group.Label}'。",
+                notCollectionMessage: $"字段 '{group.DatasetKey}' 不是集合类型，不能作为分组区块数据源。",
+                traversedCollectionMessage: null,
+                diagnostics,
+                out var dataset))
         {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                Stage = RenderStage.Schema,
-                BlockId = group.BlockId,
-                FieldKey = group.DatasetKey,
-                Message = $"在当前字段目录作用域中找不到分组集合 '{group.DatasetKey}'，请重新绑定分组 '{group.Label}'。"
-            });
-            return;
-        }
-
-        if (dataset.DataType != FieldDataType.Collection)
-        {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                Stage = RenderStage.Schema,
-                BlockId = group.BlockId,
-                FieldKey = group.DatasetKey,
-                Message = $"字段 '{group.DatasetKey}' 不是集合类型，不能作为分组区块数据源。"
-            });
             return;
         }
 
@@ -968,32 +923,18 @@ internal static class TemplateValidator
             }
         }
 
-        var currentScope = scopeChain[0];
-        if (!currentScope.TryGetValue(table.DatasetKey, out var dataset))
+        if (!TryValidateCollectionDataset(
+                scopeChain,
+                table.DatasetKey,
+                table.BlockId,
+                columnId: null,
+                usePathLookup: false,
+                missingMessage: $"在字段目录中找不到明细集合 '{table.DatasetKey}'，请重新绑定明细表 '{table.Label}'。",
+                notCollectionMessage: $"字段 '{table.DatasetKey}' 不是集合类型，不能作为明细表数据源。",
+                traversedCollectionMessage: null,
+                diagnostics,
+                out var dataset))
         {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
-                Stage = RenderStage.Schema,
-                BlockId = table.BlockId,
-                FieldKey = table.DatasetKey,
-                Message = $"在字段目录中找不到明细集合 '{table.DatasetKey}'，请重新绑定明细表 '{table.Label}'。"
-            });
-            return;
-        }
-
-        if (dataset.DataType != FieldDataType.Collection)
-        {
-            diagnostics.Add(new RenderDiagnostic
-            {
-                Severity = DiagnosticSeverity.Error,
-                Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
-                Stage = RenderStage.Schema,
-                BlockId = table.BlockId,
-                FieldKey = table.DatasetKey,
-                Message = $"字段 '{table.DatasetKey}' 不是集合类型，不能作为明细表数据源。"
-            });
             return;
         }
 
@@ -1228,14 +1169,69 @@ internal static class TemplateValidator
         }
     }
 
-    private static RenderDiagnostic SchemaError(string? blockId, string? columnId, string? fieldKey, string message) => new()
+    private static bool TryValidateCollectionDataset(
+        IReadOnlyList<Dictionary<string, FieldDescriptor>> scopeChain,
+        string fieldKey,
+        string blockId,
+        string? columnId,
+        bool usePathLookup,
+        string missingMessage,
+        string notCollectionMessage,
+        string? traversedCollectionMessage,
+        List<RenderDiagnostic> diagnostics,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FieldDescriptor? dataset)
     {
-        Severity = DiagnosticSeverity.Error,
-        Code = DiagnosticCode.INVALID_SCHEMA,
-        Stage = RenderStage.Schema,
-        BlockId = blockId,
-        ColumnId = columnId,
-        FieldKey = fieldKey,
-        Message = message
-    };
+        dataset = null;
+        if (usePathLookup)
+        {
+            if (!TryResolveScalarDescriptor(scopeChain, fieldKey, out dataset, out var traversedCollection))
+            {
+                diagnostics.Add(new RenderDiagnostic
+                {
+                    Severity = DiagnosticSeverity.Error,
+                    Code = traversedCollection ? DiagnosticCode.FIELD_TYPE_MISMATCH : DiagnosticCode.MISSING_REQUIRED_FIELD,
+                    Stage = RenderStage.Schema,
+                    BlockId = blockId,
+                    ColumnId = columnId,
+                    FieldKey = fieldKey,
+                    Message = traversedCollection ? (traversedCollectionMessage ?? missingMessage) : missingMessage
+                });
+                return false;
+            }
+        }
+        else if (!scopeChain[0].TryGetValue(fieldKey, out dataset))
+        {
+            diagnostics.Add(new RenderDiagnostic
+            {
+                Severity = DiagnosticSeverity.Error,
+                Code = DiagnosticCode.MISSING_REQUIRED_FIELD,
+                Stage = RenderStage.Schema,
+                BlockId = blockId,
+                ColumnId = columnId,
+                FieldKey = fieldKey,
+                Message = missingMessage
+            });
+            return false;
+        }
+
+        if (dataset!.DataType != FieldDataType.Collection)
+        {
+            diagnostics.Add(new RenderDiagnostic
+            {
+                Severity = DiagnosticSeverity.Error,
+                Code = DiagnosticCode.FIELD_TYPE_MISMATCH,
+                Stage = RenderStage.Schema,
+                BlockId = blockId,
+                ColumnId = columnId,
+                FieldKey = fieldKey,
+                Message = notCollectionMessage
+            });
+            return false;
+        }
+
+        return true;
+    }
+
+    private static RenderDiagnostic SchemaError(string? blockId, string? columnId, string? fieldKey, string message) =>
+        EngineDiagnostics.SchemaError(blockId, message, columnId, fieldKey);
 }

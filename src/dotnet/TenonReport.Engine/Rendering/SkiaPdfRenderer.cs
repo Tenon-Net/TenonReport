@@ -2,6 +2,7 @@ using SkiaSharp;
 using TenonReport.Contracts;
 using TenonReport.Engine.Fonts;
 using TenonReport.Engine.Layout;
+using TenonReport.Engine.Text;
 
 namespace TenonReport.Engine.Rendering;
 
@@ -200,29 +201,7 @@ internal sealed class SkiaPdfRenderer
                 IsAntialias = true
             };
 
-            var cursorX = startX;
-            foreach (var run in item.Line.Runs)
-            {
-                if (string.IsNullOrEmpty(run.Text))
-                {
-                    continue;
-                }
-
-                var typeface = subsetTypefaces.TryGetValue(run.Face, out var subset)
-                    ? subset
-                    : run.Face.Typeface;
-
-                using var skFont = new SKFont(typeface, item.FontSizePt)
-                {
-                    Edging = SKFontEdging.Antialias,
-                    Subpixel = true,
-                    Embolden = false
-                };
-
-                // 保留完整原始 UTF-8 字符串按同字体 Run 与子集字体送入 Skia PDF 后端
-                canvas.DrawText(run.Text, cursorX, item.BaselineY, SKTextAlign.Left, skFont, paint);
-                cursorX += run.WidthPt;
-            }
+            DrawMeasuredLine(canvas, item.Line, cursorX: startX, item.BaselineY, item.FontSizePt, subsetTypefaces, paint);
         }
     }
 
@@ -239,7 +218,7 @@ internal sealed class SkiaPdfRenderer
 
         var baseColor = SKColor.TryParse(watermark.ColorHex, out var parsed)
             ? parsed
-            : new SKColor(0x6B, 0x72, 0x80);
+            : LayoutConstants.TextMutedColor;
         var alpha = (byte)Math.Clamp((int)Math.Round(watermark.Opacity * 255f), 1, 255);
         var color = baseColor.WithAlpha(alpha);
 
@@ -252,6 +231,7 @@ internal sealed class SkiaPdfRenderer
 
         var lineHeight = watermark.FontSizePt * 1.25f;
         var totalHeight = watermark.Lines.Count * lineHeight;
+        // 平铺模式沿页面高度取上/中/下三档（22% / 50% / 78%）避开贴边裁切，单水印居中排布。
         var centerYs = watermark.RepeatTile
             ? new[] { page.HeightPt * 0.22f, page.HeightPt * 0.50f, page.HeightPt * 0.78f }
             : new[] { page.HeightPt * 0.50f };
@@ -267,32 +247,43 @@ internal sealed class SkiaPdfRenderer
             {
                 var line = watermark.Lines[i];
                 var baselineY = topY + i * lineHeight + watermark.FontSizePt;
-                var cursorX = -line.WidthPt / 2f;
-
-                foreach (var run in line.Runs)
-                {
-                    if (string.IsNullOrEmpty(run.Text))
-                    {
-                        continue;
-                    }
-
-                    var typeface = subsetTypefaces.TryGetValue(run.Face, out var subset)
-                        ? subset
-                        : run.Face.Typeface;
-
-                    using var skFont = new SKFont(typeface, watermark.FontSizePt)
-                    {
-                        Edging = SKFontEdging.Antialias,
-                        Subpixel = true,
-                        Embolden = false
-                    };
-
-                    canvas.DrawText(run.Text, cursorX, baselineY, SKTextAlign.Left, skFont, paint);
-                    cursorX += run.WidthPt;
-                }
+                DrawMeasuredLine(canvas, line, -line.WidthPt / 2f, baselineY, watermark.FontSizePt, subsetTypefaces, paint);
             }
 
             canvas.Restore();
+        }
+    }
+
+    /// <summary>按同字体 Run 使用文档级子集字体绘制整行文本（保留完整 UTF-8 字符串以便 PDF 可检索）。</summary>
+    private static void DrawMeasuredLine(
+        SKCanvas canvas,
+        MeasuredLine line,
+        float cursorX,
+        float baselineY,
+        float fontSizePt,
+        Dictionary<RegisteredFontFace, SKTypeface> subsetTypefaces,
+        SKPaint paint)
+    {
+        foreach (var run in line.Runs)
+        {
+            if (string.IsNullOrEmpty(run.Text))
+            {
+                continue;
+            }
+
+            var typeface = subsetTypefaces.TryGetValue(run.Face, out var subset)
+                ? subset
+                : run.Face.Typeface;
+
+            using var skFont = new SKFont(typeface, fontSizePt)
+            {
+                Edging = SKFontEdging.Antialias,
+                Subpixel = true,
+                Embolden = false
+            };
+
+            canvas.DrawText(run.Text, cursorX, baselineY, SKTextAlign.Left, skFont, paint);
+            cursorX += run.WidthPt;
         }
     }
 }

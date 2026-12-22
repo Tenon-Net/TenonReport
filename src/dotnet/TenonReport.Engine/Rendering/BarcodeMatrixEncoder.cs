@@ -140,6 +140,7 @@ internal static class BarcodeMatrixEncoder
                 return Fail("QR 二维码编码结果为空。", DiagnosticCode.INVALID_SCHEMA, null, out errorCode, out errorMessage, out unusedSuggestion);
             }
 
+            // ZXing BitMatrix 索引顺序为 [x, y]（列优先），转置为 [row, col] 以便后续按行扫描与绘制。
             var result = new bool[bitMatrix.Height, bitMatrix.Width];
             for (var r = 0; r < bitMatrix.Height; r++)
             {

@@ -24,7 +24,7 @@ TenonReport/
 │   │   └── TenonReport.Engine/            # net10.0 核心引擎（数据绑定 → 流式分页 → Skia PDF 写出）
 │   └── web/
 │       └── packages/
-│           └── tenon-report-vue/          # @tenon-report/vue（Vue 3 + TS，零第三方 UI 库依赖，CSS 变量隔离）
+│           └── tenon-report-vue/          # @tenon-report/vue（基于 Vue 3 + Naive UI + PDF.js）
 ├── samples/
 │   ├── TenonReport.Sample.Host/           # net10.0 示例宿主后端（鉴权、草稿/发布版本、单据快照、不可变归档）
 │   └── tenon-report-sample-web/           # Vue 3 + Vite 示例宿主前端（统一通过 from "@/api" 调用接口）

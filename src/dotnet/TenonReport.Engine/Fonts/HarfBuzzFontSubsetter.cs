@@ -9,6 +9,7 @@ internal static class HarfBuzzFontSubsetter
 
     static HarfBuzzFontSubsetter()
     {
+        // 通过 HarfBuzzSharp 程序集位置解析同平台原生库 libHarfBuzzSharp（避免跨平台名称/路径差异）。
         NativeLibrary.SetDllImportResolver(typeof(HarfBuzzFontSubsetter).Assembly, static (libraryName, _, searchPath) =>
         {
             if (string.Equals(libraryName, HarfBuzzLib, StringComparison.Ordinal) &&
@@ -38,6 +39,7 @@ internal static class HarfBuzzFontSubsetter
         try
         {
             var unicodeSet = hb_subset_input_unicode_set(input);
+            // 始终保留半角空格（U+0020），避免仅含标点或空白测量的子集字体缺失空格度量信息。
             hb_set_add(unicodeSet, 0x20u);
 
             foreach (var cp in usedCodePoints)
@@ -75,6 +77,7 @@ internal static class HarfBuzzFontSubsetter
         }
         finally
         {
+            // 按引用依赖逆序释放原生指针：blob -> face -> subset input。
             if (subsetBlob != IntPtr.Zero)
             {
                 hb_blob_destroy(subsetBlob);

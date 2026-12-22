@@ -9,6 +9,11 @@ using TenonReport.Engine.Text;
 
 namespace TenonReport.Engine;
 
+/// <summary>
+/// TenonReport 核心渲染入口：依次执行模板校验、数据绑定、文字塑形缺字检查、流式分页与矢量 PDF 写出。
+/// 注意：当多个并发请求共享同一个 <see cref="ReportFontRegistry"/> 实例时，内部 <c>HarfBuzzSharp.Font</c>
+/// 句柄不保证并发安全，宿主必须在外部使用信号量或锁串行化渲染调用（或按线程/请求隔离字体注册表）。
+/// </summary>
 public sealed class ReportRenderer
 {
     private readonly ReportFontRegistry _fontRegistry;
@@ -17,6 +22,7 @@ public sealed class ReportRenderer
     private readonly DocumentPaginator _paginator;
     private readonly SkiaPdfRenderer _pdfRenderer = new();
 
+    /// <summary>使用指定的受控字体注册表初始化渲染器。</summary>
     public ReportRenderer(ReportFontRegistry fontRegistry)
     {
         _fontRegistry = fontRegistry ?? throw new ArgumentNullException(nameof(fontRegistry));
@@ -35,6 +41,7 @@ public sealed class ReportRenderer
         return diagnostics;
     }
 
+    /// <summary>执行完整报表渲染并返回结构化结果；存在任意 Error 级诊断时 <see cref="RenderResult.PdfBytes"/> 必为 <c>null</c>。</summary>
     public RenderResult Render(RenderRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -145,7 +152,6 @@ public sealed class ReportRenderer
             options.Text,
             fontFamily,
             options.FontSizePt,
-            bold: false,
             maxWidthPt: 100_000f,
             new TextMeasureContext("page-watermark", null, null, null),
             diagnostics);
